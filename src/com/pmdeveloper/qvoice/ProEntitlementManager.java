@@ -150,6 +150,7 @@ public class ProEntitlementManager {
                 (br, purchases) -> {
                     if (br.getResponseCode() == BillingClient.BillingResponseCode.OK && purchases != null) {
                         boolean owned = handlePurchases(purchases, userInitiated);
+                        setProCached(owned);
                         if (userInitiated && listener != null) {
                             main.post(() -> listener.onBillingMessage(AppLang.t(activity,
                                     owned ? "Pro license restored!" : "No previous purchase found for this Google account")));
@@ -170,7 +171,6 @@ public class ProEntitlementManager {
                 }
             }
         }
-        if (owned) setProCached(true);
         return owned;
     }
 

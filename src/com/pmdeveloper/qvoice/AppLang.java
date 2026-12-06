@@ -32,12 +32,14 @@ public final class AppLang {
         m.put("OpenThai2.1-ASR-Edge Ready (Offline 100%)", "OpenThai2.1-ASR-Edge พร้อมถอดเสียงออฟไลน์ 100%");
         m.put("Download AI Model (134 MB · Wi-Fi)", "โหลดโมเดล AI (134 MB · ฟรี)");
         m.put("Downloading OpenThai2.1... %d%%", "กำลังดาวน์โหลด OpenThai2.1... %d%%");
-        m.put("Tap Record or Import WAV to transcribe confidential meetings locally.", "กดอัดเสียง หรือนำเข้าไฟล์ WAV — ถอดเสียงไทย/อังกฤษในเครื่อง 100%");
-        m.put("Import WAV", "นำเข้าไฟล์ WAV");
+        m.put("Tap Record or Import Audio to transcribe confidential meetings locally.", "กดอัดเสียง หรือนำเข้า MP3/M4A/WAV — ถอดเสียงไทยในเครื่อง 100%");
+        m.put("Import Audio", "นำเข้าไฟล์เสียง");
         m.put("Recording... %02d:%02d", "กำลังอัดเสียง... %02d:%02d");
         m.put("Transcribing locally on CPU...", "กำลังถอดเสียงด้วย AI บน CPU เครื่อง...");
+        m.put("Preparing audio...", "กำลังแปลงไฟล์เสียงเป็น 16 kHz...");
+        m.put("Transcribing %d%% (%d/%d)...", "กำลังถอดเสียง %d%% (%d/%d ท่อน)...");
 
-        m.put("No recordings yet — tap + Record or Import WAV", "ยังไม่มีบันทึกเสียง — แตะ + อัดเสียง หรือ นำเข้าไฟล์ WAV");
+        m.put("No recordings yet — tap + Record or Import Audio", "ยังไม่มีบันทึกเสียง — แตะ + อัดเสียง หรือ นำเข้าไฟล์เสียง");
         m.put("Search transcripts or action items...", "ค้นหาคำถอดเสียงหรือรายการต้องทำ...");
         m.put("%d sec · %d action items", "%d วินาที · งานต้องทำ %d ข้อ");
 

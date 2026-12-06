@@ -9,8 +9,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
@@ -18,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import ai.onnxruntime.OnnxTensor;
@@ -25,9 +24,10 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtSession;
 
 /**
- * On-device OpenThai2.1-ASR-Edge inference engine using ONNX Runtime Mobile (1.32.0, 16KB aligned).
- * Runs TDT head (encoder.onnx + decoder_joint.onnx) with pause-based <=300s chunking (<0.5 GB RAM)
- * and pure-Java SentencePiece detokenizer (vocab_2048.txt).
+ * Singularity Turbo On-Device OpenThai2.1-ASR-Edge Engine (ONNX Runtime Mobile 1.32.0, 16KB aligned).
+ * - Adaptive big.LITTLE CPU thread affinity
+ * - Zero-transpose MelFrontend.FlatFeatures + direct native FloatBuffer transfers
+ * - Constant-RAM streaming pause-chunk transcription with [MM:SS] / [HH:MM:SS] paragraph timestamps
  */
 public final class OpenThaiAsrEngine {
     public static final String BASE_HF_URL = "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/resolve/main/onnx/";
@@ -38,9 +38,14 @@ public final class OpenThaiAsrEngine {
     private static final int[] DURATIONS = { 0, 1, 2, 3, 4 };
     private static final int MAX_SYMBOLS = 10;
     private static final int PRED_HIDDEN = 640;
+    private static final int MAX_CHUNK_SEC = 240;
 
     public interface DownloadProgress {
         void onProgress(int pct, String stage);
+    }
+
+    public interface ProgressListener {
+        void onProgress(int chunkIndex, int totalChunks, int pct, long elapsedMs);
     }
 
     private final Context ctx;
@@ -118,8 +123,10 @@ public final class OpenThaiAsrEngine {
         }
         if (env == null) env = OrtEnvironment.getEnvironment();
         if (encSession == null) {
+            int cpus = Runtime.getRuntime().availableProcessors();
+            int encThreads = Math.max(2, Math.min(6, cpus > 4 ? cpus - 2 : cpus));
             OrtSession.SessionOptions so = new OrtSession.SessionOptions();
-            so.setIntraOpNumThreads(4);
+            so.setIntraOpNumThreads(encThreads);
             so.setInterOpNumThreads(1);
             so.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
             so.addConfigEntry("session.intra_op.allow_spinning", "0");
@@ -156,11 +163,54 @@ public final class OpenThaiAsrEngine {
         return sb.toString().replaceAll("\\s+", " ").trim();
     }
 
-    /** Pause-splitting transcriber for recordings of arbitrary length (keeps chunks <= 240s). */
+    public static String formatTimestamp(int totalSec) {
+        if (totalSec < 0) totalSec = 0;
+        int h = totalSec / 3600;
+        int m = (totalSec % 3600) / 60;
+        int s = totalSec % 60;
+        if (h > 0) {
+            return String.format(Locale.US, "[%d:%02d:%02d]", h, m, s);
+        }
+        return String.format(Locale.US, "[%02d:%02d]", m, s);
+    }
+
+    /** Streams a WAV file chunk-by-chunk from disk, prefixing pause paragraphs with timestamps. */
+    public String transcribeWavStreaming(File wavFile, ProgressListener cb) throws Exception {
+        ensureLoaded();
+        VoiceRecorder.WavInfo info = VoiceRecorder.inspectWav(wavFile);
+        if (info.totalFrames < 800) return "";
+
+        List<Long> cuts = VoiceRecorder.scanPauseSplitPoints(wavFile, info, MAX_CHUNK_SEC);
+        int totalChunks = Math.max(1, cuts.size() - 1);
+        StringBuilder out = new StringBuilder();
+        long t0Ms = System.currentTimeMillis();
+
+        for (int i = 0; i < totalChunks; i++) {
+            long startF = cuts.get(i);
+            long endF = cuts.get(i + 1);
+            float[] chunk = VoiceRecorder.readWavSliceAs16kMono(wavFile, info, startF, endF - startF);
+            String txt = chunk.length >= 800 ? transcribeChunk(chunk) : "";
+            if (!txt.isEmpty()) {
+                if (out.length() > 0) out.append("\n\n");
+                if (totalChunks > 1) {
+                    int startSec = (int) (startF / Math.max(1, info.sampleRate));
+                    out.append(formatTimestamp(startSec)).append(' ');
+                }
+                out.append(txt);
+            }
+            if (cb != null) {
+                int pct = ((i + 1) * 100) / totalChunks;
+                cb.onProgress(i + 1, totalChunks, pct, System.currentTimeMillis() - t0Ms);
+            }
+        }
+        return out.toString();
+    }
+
+    /** Pause-splitting transcriber for in-memory float[] recordings of arbitrary length. */
     public String transcribe(float[] audio) throws Exception {
         ensureLoaded();
         if (audio == null || audio.length < 800) return "";
-        int maxSamples = 240 * MelFrontend.SAMPLE_RATE;
+        int maxSamples = MAX_CHUNK_SEC * MelFrontend.SAMPLE_RATE;
         if (audio.length <= maxSamples) {
             return transcribeChunk(audio);
         }
@@ -175,8 +225,9 @@ public final class OpenThaiAsrEngine {
             System.arraycopy(audio, pos, slice, 0, slice.length);
             String txt = transcribeChunk(slice);
             if (!txt.isEmpty()) {
-                if (joined.length() > 0) joined.append(' ');
-                joined.append(txt);
+                if (joined.length() > 0) joined.append("\n\n");
+                int sec = pos / MelFrontend.SAMPLE_RATE;
+                joined.append(formatTimestamp(sec)).append(' ').append(txt);
             }
             pos = end;
         }
@@ -202,24 +253,27 @@ public final class OpenThaiAsrEngine {
     }
 
     private String transcribeChunk(float[] audio) throws Exception {
-        float[][] feats = frontend.compute(audio); // [80][frames]
-        int nFrames = feats[0].length;
-        FloatBuffer fb = FloatBuffer.allocate(MelFrontend.N_MELS * nFrames);
-        for (int m = 0; m < MelFrontend.N_MELS; m++) fb.put(feats[m]);
-        fb.rewind();
+        MelFrontend.FlatFeatures feats = frontend.computeFlat(audio);
+        int nFrames = feats.nFrames;
 
-        LongBuffer lb = LongBuffer.wrap(new long[]{ nFrames });
-        OnnxTensor sigTensor = OnnxTensor.createTensor(env, fb, new long[]{ 1, MelFrontend.N_MELS, nFrames });
-        OnnxTensor lenTensor = OnnxTensor.createTensor(env, lb, new long[]{ 1 });
+        OnnxTensor sigTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(feats.data), new long[]{ 1, MelFrontend.N_MELS, nFrames });
+        OnnxTensor lenTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(new long[]{ nFrames }), new long[]{ 1 });
 
-        Map<String, OnnxTensor> encIn = new HashMap<>();
+        Map<String, OnnxTensor> encIn = new HashMap<>(4);
         encIn.put("audio_signal", sigTensor);
         encIn.put("length", lenTensor);
 
-        float[][][] encOut;
+        float[] encFlat;
+        int encDim;
+        int encStrideT;
         long encLenVal;
         try (OrtSession.Result res = encSession.run(encIn)) {
-            encOut = (float[][][]) res.get(0).getValue(); // [1][256][T]
+            OnnxTensor encOutTensor = (OnnxTensor) res.get(0);
+            long[] encShape = encOutTensor.getInfo().getShape(); // [1, 256, T]
+            encDim = (int) encShape[1];
+            encStrideT = (int) encShape[2];
+            encFlat = new float[encDim * encStrideT];
+            encOutTensor.getFloatBuffer().get(encFlat);
             long[] lenArr = (long[]) res.get(1).getValue();
             encLenVal = lenArr[0];
         } finally {
@@ -227,77 +281,99 @@ public final class OpenThaiAsrEngine {
             lenTensor.close();
         }
 
-        int T = (int) Math.min(encLenVal, encOut[0][0].length);
-        int encDim = encOut[0].length; // 256
+        int T = (int) Math.min(encLenVal, encStrideT);
         int nd = DURATIONS.length;
 
         float[] h = new float[PRED_HIDDEN];
         float[] c = new float[PRED_HIDDEN];
+        float[] hAlt = new float[PRED_HIDDEN];
+        float[] cAlt = new float[PRED_HIDDEN];
+        float[] vBuf = null;
         int[] tokArr = new int[]{ BLANK_ID };
-        int[] oneArr = new int[]{ 1 };
 
-        List<Integer> decoded = new ArrayList<>();
-        int t = 0;
+        List<Integer> decoded = new ArrayList<>(Math.max(16, T / 3));
         float[] stepFrame = new float[encDim];
-        while (t < T) {
-            for (int d = 0; d < encDim; d++) stepFrame[d] = encOut[0][d][t];
-            int added = 0;
-            while (added < MAX_SYMBOLS) {
+        Map<String, OnnxTensor> decIn = new HashMap<>(8);
+
+        OnnxTensor oneT = OnnxTensor.createTensor(env, IntBuffer.wrap(new int[]{ 1 }), new long[]{ 1 });
+        try {
+            int t = 0;
+            while (t < T) {
+                for (int d = 0; d < encDim; d++) {
+                    stepFrame[d] = encFlat[d * encStrideT + t];
+                }
                 OnnxTensor eoT = OnnxTensor.createTensor(env, FloatBuffer.wrap(stepFrame), new long[]{ 1, encDim, 1 });
-                OnnxTensor tokT = OnnxTensor.createTensor(env, IntBuffer.wrap(tokArr), new long[]{ 1, 1 });
-                OnnxTensor oneT = OnnxTensor.createTensor(env, IntBuffer.wrap(oneArr), new long[]{ 1 });
-                OnnxTensor hT = OnnxTensor.createTensor(env, FloatBuffer.wrap(h), new long[]{ 1, 1, PRED_HIDDEN });
-                OnnxTensor cT = OnnxTensor.createTensor(env, FloatBuffer.wrap(c), new long[]{ 1, 1, PRED_HIDDEN });
+                try {
+                    int added = 0;
+                    while (added < MAX_SYMBOLS) {
+                        OnnxTensor tokT = OnnxTensor.createTensor(env, IntBuffer.wrap(tokArr), new long[]{ 1, 1 });
+                        OnnxTensor hT = OnnxTensor.createTensor(env, FloatBuffer.wrap(h), new long[]{ 1, 1, PRED_HIDDEN });
+                        OnnxTensor cT = OnnxTensor.createTensor(env, FloatBuffer.wrap(c), new long[]{ 1, 1, PRED_HIDDEN });
 
-                Map<String, OnnxTensor> decIn = new HashMap<>();
-                decIn.put("encoder_outputs", eoT);
-                decIn.put("targets", tokT);
-                decIn.put("target_length", oneT);
-                decIn.put("input_states_1", hT);
-                decIn.put("input_states_2", cT);
+                        decIn.put("encoder_outputs", eoT);
+                        decIn.put("targets", tokT);
+                        decIn.put("target_length", oneT);
+                        decIn.put("input_states_1", hT);
+                        decIn.put("input_states_2", cT);
 
-                int bestTok = BLANK_ID;
-                int skip = 1;
-                float[] hNext = null;
-                float[] cNext = null;
-                try (OrtSession.Result dr = decSession.run(decIn)) {
-                    float[][][][] logits = (float[][][][]) dr.get(0).getValue(); // [1][1][1][2054]
-                    float[] v = logits[0][0][0];
-                    int vocabEnd = v.length - nd;
-                    float maxV = -Float.MAX_VALUE;
-                    for (int k = 0; k < vocabEnd; k++) {
-                        if (v[k] > maxV) { maxV = v[k]; bestTok = k; }
+                        int bestTok = BLANK_ID;
+                        int skip = 1;
+                        try (OrtSession.Result dr = decSession.run(decIn)) {
+                            FloatBuffer lb = ((OnnxTensor) dr.get(0)).getFloatBuffer();
+                            int vLen = lb.remaining();
+                            if (vBuf == null || vBuf.length != vLen) vBuf = new float[vLen];
+                            lb.get(vBuf);
+
+                            int vocabEnd = vLen - nd;
+                            float maxV = -Float.MAX_VALUE;
+                            for (int k = 0; k < vocabEnd; k++) {
+                                float val = vBuf[k];
+                                if (val > maxV) {
+                                    maxV = val;
+                                    bestTok = k;
+                                }
+                            }
+                            int durIdx = 0;
+                            float maxD = -Float.MAX_VALUE;
+                            for (int di = 0; di < nd; di++) {
+                                float val = vBuf[vocabEnd + di];
+                                if (val > maxD) {
+                                    maxD = val;
+                                    durIdx = di;
+                                }
+                            }
+                            skip = DURATIONS[durIdx];
+
+                            if (bestTok != BLANK_ID) {
+                                ((OnnxTensor) dr.get(2)).getFloatBuffer().get(hAlt);
+                                ((OnnxTensor) dr.get(3)).getFloatBuffer().get(cAlt);
+                                float[] tmpH = h; h = hAlt; hAlt = tmpH;
+                                float[] tmpC = c; c = cAlt; cAlt = tmpC;
+                                tokArr[0] = bestTok;
+                            }
+                        } finally {
+                            tokT.close();
+                            hT.close();
+                            cT.close();
+                        }
+
+                        if (bestTok != BLANK_ID) {
+                            decoded.add(bestTok);
+                        } else if (skip == 0) {
+                            added = MAX_SYMBOLS;
+                            break;
+                        }
+                        added++;
+                        t += skip;
+                        if (skip != 0) break;
                     }
-                    int durIdx = 0;
-                    float maxD = -Float.MAX_VALUE;
-                    for (int di = 0; di < nd; di++) {
-                        if (v[vocabEnd + di] > maxD) { maxD = v[vocabEnd + di]; durIdx = di; }
-                    }
-                    skip = DURATIONS[durIdx];
-                    if (bestTok != BLANK_ID) {
-                        float[][][] hn = (float[][][]) dr.get(2).getValue();
-                        float[][][] cn = (float[][][]) dr.get(3).getValue();
-                        hNext = hn[0][0];
-                        cNext = cn[0][0];
-                    }
+                    if (added >= MAX_SYMBOLS) t++;
                 } finally {
-                    eoT.close(); tokT.close(); oneT.close(); hT.close(); cT.close();
+                    eoT.close();
                 }
-
-                if (bestTok != BLANK_ID) {
-                    decoded.add(bestTok);
-                    System.arraycopy(hNext, 0, h, 0, PRED_HIDDEN);
-                    System.arraycopy(cNext, 0, c, 0, PRED_HIDDEN);
-                    tokArr[0] = bestTok;
-                } else if (skip == 0) {
-                    added = MAX_SYMBOLS;
-                    break;
-                }
-                added++;
-                t += skip;
-                if (skip != 0) break;
             }
-            if (added >= MAX_SYMBOLS) t++;
+        } finally {
+            oneT.close();
         }
         return detokenize(decoded, vocab);
     }

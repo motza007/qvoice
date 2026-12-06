@@ -58,9 +58,11 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
     private int currentPage = PAGE_STUDIO;
     private String searchQuery = "";
     private boolean transcribing = false;
+    private boolean preparingAudio = false;
     private boolean downloading = false;
     private int downloadPct = 0;
     private int recElapsedSec = 0;
+    private String transcribeStatusText = "";
 
     private OpenThaiAsrEngine asrEngine;
     private VoiceRecorder recorder;
@@ -69,6 +71,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
     private VoiceCanvasViews.StudioWaveformView waveformView;
     private TextView heroSubTv;
+    private TextView bannerStatusTv;
     private TextView fabLabelTv;
     private LinearLayout libraryHost;
 
@@ -132,6 +135,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         applySystemBars();
         waveformView = null;
         heroSubTv = null;
+        bannerStatusTv = null;
         fabLabelTv = null;
 
         FrameLayout root = new FrameLayout(this);
@@ -150,7 +154,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         shell.addView(buildTopHeader());
         shell.addView(spaceV(10));
 
-        if (downloading || transcribing) {
+        if (downloading || transcribing || preparingAudio) {
             LinearLayout banner = new LinearLayout(this);
             banner.setOrientation(LinearLayout.HORIZONTAL);
             banner.setGravity(Gravity.CENTER_VERTICAL);
@@ -160,7 +164,12 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             banner.addView(VoiceTheme.vectorIcon(this, R.drawable.ic_mic, 18, VoiceTheme.amberTxt(lightTheme)));
             banner.addView(spaceH(8));
             TextView st = new TextView(this);
-            st.setText(downloading ? tf("Downloading OpenThai2.1... %d%%", downloadPct) : t("Transcribing locally on CPU..."));
+            bannerStatusTv = st;
+            st.setText(downloading
+                    ? tf("Downloading OpenThai2.1... %d%%", downloadPct)
+                    : (preparingAudio
+                        ? t("Preparing audio...")
+                        : (transcribeStatusText.isEmpty() ? t("Transcribing locally on CPU...") : transcribeStatusText)));
             st.setTextSize(13f);
             st.setTypeface(Typeface.DEFAULT_BOLD);
             st.setTextColor(VoiceTheme.amberTxt(lightTheme));
@@ -369,7 +378,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         boolean rec = recorder.isRecording();
         heroSubTv.setText(rec
                 ? tf("Recording... %02d:%02d", recElapsedSec / 60, recElapsedSec % 60)
-                : t("Tap Record or Import WAV to transcribe confidential meetings locally."));
+                : t("Tap Record or Import Audio to transcribe confidential meetings locally."));
         heroSubTv.setTextSize(12.5f);
         heroSubTv.setTextColor(VoiceTheme.textMuted(lightTheme));
         hero.addView(heroSubTv);
@@ -382,7 +391,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 true, v -> toggleRecording()),
                 new LinearLayout.LayoutParams(0, dp(44), 1.1f));
         btnRow.addView(spaceH(8));
-        btnRow.addView(actionButton(R.drawable.ic_download, t("Import WAV"), false, v -> pickAudioFile()),
+        btnRow.addView(actionButton(R.drawable.ic_download, t("Import Audio"), false, v -> pickAudioFile()),
                 new LinearLayout.LayoutParams(0, dp(44), 1f));
         hero.addView(btnRow);
         parent.addView(hero);
@@ -404,7 +413,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             empty.addView(spaceV(10));
 
             TextView et = new TextView(this);
-            et.setText(t("No recordings yet — tap + Record or Import WAV"));
+            et.setText(t("No recordings yet — tap + Record or Import Audio"));
             et.setTextSize(13.5f);
             et.setGravity(Gravity.CENTER);
             et.setTextColor(VoiceTheme.textMuted(lightTheme));
@@ -470,7 +479,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         }
         if (shown == 0) {
             TextView empty = new TextView(this);
-            empty.setText(t("No recordings yet — tap + Record or Import WAV"));
+            empty.setText(t("No recordings yet — tap + Record or Import Audio"));
             empty.setTextSize(13.5f);
             empty.setGravity(Gravity.CENTER);
             empty.setTextColor(VoiceTheme.textMuted(lightTheme));
@@ -850,25 +859,31 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
     }
 
     private void importAndTranscribeUri(Uri uri) {
+        preparingAudio = true;
+        rebuildUi();
         executor.execute(() -> {
             try {
                 File dir = new File(getFilesDir(), "recordings");
                 if (!dir.exists()) dir.mkdirs();
                 File dst = new File(dir, "imp_" + System.currentTimeMillis() + ".wav");
-                try (InputStream in = getContentResolver().openInputStream(uri);
-                     FileOutputStream out = new FileOutputStream(dst)) {
-                    if (in == null) throw new IllegalStateException("Cannot read audio");
-                    byte[] buf = new byte[32768];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                    out.flush();
-                }
+                AudioDecoder.decodeTo16kMonoWav(this, uri, dst);
+                VoiceRecorder.WavInfo wavInfo = VoiceRecorder.inspectWav(dst);
+                int realDurSec = Math.max(1, wavInfo.durationSec);
                 runOnUiThread(() -> {
-                    if (asrEngine.isModelReady()) transcribeWavFile(dst, 10);
-                    else showDownloadConfirmDialog(() -> transcribeWavFile(dst, 10));
+                    preparingAudio = false;
+                    if (asrEngine.isModelReady()) transcribeWavFile(dst, realDurSec);
+                    else {
+                        rebuildUi();
+                        showDownloadConfirmDialog(() -> transcribeWavFile(dst, realDurSec));
+                    }
                 });
             } catch (Throwable e) {
-                runOnUiThread(() -> Toast.makeText(this, tf("Export failed: %s", e.getMessage()), Toast.LENGTH_LONG).show());
+                Log.e("QVoiceAI", "import error", e);
+                runOnUiThread(() -> {
+                    preparingAudio = false;
+                    rebuildUi();
+                    Toast.makeText(this, tf("Export failed: %s", e.getMessage()), Toast.LENGTH_LONG).show();
+                });
             }
         });
     }
@@ -881,17 +896,24 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             return;
         }
         transcribing = true;
+        transcribeStatusText = tf("Transcribing %d%% (%d/%d)...", 0, 0, 1);
         rebuildUi();
         executor.execute(() -> {
             try {
-                float[] pcm = VoiceRecorder.readWavAs16kMono(wav);
-                int sec = pcm.length > 0 ? Math.max(1, pcm.length / 16000) : fallbackSec;
-                String text = asrEngine.transcribe(pcm);
+                VoiceRecorder.WavInfo wavInfo = VoiceRecorder.inspectWav(wav);
+                int sec = wavInfo.durationSec > 0 ? wavInfo.durationSec : fallbackSec;
+                String text = asrEngine.transcribeWavStreaming(wav, (chunkIdx, totalChunks, pct, elapsedMs) ->
+                        runOnUiThread(() -> {
+                            transcribeStatusText = tf("Transcribing %d%% (%d/%d)...", pct, chunkIdx, totalChunks);
+                            if (bannerStatusTv != null) bannerStatusTv.setText(transcribeStatusText);
+                            if (heroSubTv != null) heroSubTv.setText(transcribeStatusText);
+                        }));
                 VoiceModels.VoiceNote note = MeetingAnalyzer.buildNote(wav.getAbsolutePath(), sec, text);
                 VoiceRepository.upsert(this, note);
                 DailyQuotaManager.consumeOne(this, pro);
                 runOnUiThread(() -> {
                     transcribing = false;
+                    transcribeStatusText = "";
                     rebuildUi();
                     showNoteModal(note);
                 });
@@ -899,6 +921,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 Log.e("QVoiceAI", "transcribe error", t);
                 runOnUiThread(() -> {
                     transcribing = false;
+                    transcribeStatusText = "";
                     rebuildUi();
                     Toast.makeText(this, tf("Export failed: %s", t.getMessage()), Toast.LENGTH_LONG).show();
                 });
