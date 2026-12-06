@@ -21,6 +21,10 @@ public final class VoiceRecorder {
         void onLevel(float rms01, int elapsedSec);
     }
 
+    public interface SegmentListener {
+        void onSpeechSegment(float[] pcm16k, int startSec);
+    }
+
     public static final class WavInfo {
         public final int sampleRate;
         public final int channels;
@@ -47,6 +51,10 @@ public final class VoiceRecorder {
     public int getElapsedSec() { return recording ? Math.max(0, (int) ((System.currentTimeMillis() - startMs) / 1000L)) : 0; }
 
     public synchronized void start(Context ctx, LevelListener listener) {
+        start(ctx, listener, null);
+    }
+
+    public synchronized void start(Context ctx, LevelListener listener, SegmentListener segListener) {
         if (recording) return;
         File dir = new File(ctx.getFilesDir(), "recordings");
         if (!dir.exists()) dir.mkdirs();
@@ -61,6 +69,7 @@ public final class VoiceRecorder {
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
             byte[] buf = new byte[bufSize];
             long totalAudioBytes = 0;
+            LiveSegmenter segmenter = segListener != null ? new LiveSegmenter() : null;
             try (FileOutputStream fos = new FileOutputStream(currentFile)) {
                 fos.write(new byte[44]); // WAV header placeholder
                 ar.startRecording();
@@ -79,17 +88,151 @@ public final class VoiceRecorder {
                             float rms = (float) Math.min(1.0, Math.sqrt(sumSq / Math.max(1, samples)) / 12000.0);
                             listener.onLevel(rms, (int) ((System.currentTimeMillis() - startMs) / 1000L));
                         }
+                        if (segmenter != null) {
+                            segmenter.feedPcm16(buf, n, segListener);
+                        }
                     }
                 }
                 fos.flush();
                 writeWavHeader(currentFile, totalAudioBytes);
             } catch (Throwable ignored) {
             } finally {
+                if (segmenter != null) segmenter.flush(segListener);
                 try { ar.stop(); } catch (Throwable ignored) {}
                 try { ar.release(); } catch (Throwable ignored) {}
             }
         });
         recThread.start();
+    }
+
+    /**
+     * Real-time 16kHz VAD pause segmenter: keeps a 0.25s silence pre-roll,
+     * detects speech RMS >= 0.022, and emits <= 6.0s segments cleanly at >= 0.55s pauses.
+     */
+    public static final class LiveSegmenter {
+        private static final int SR = 16000;
+        private static final int FRAME = 800; // 50ms micro-frame
+        private static final int PRE_ROLL = 4000; // 0.25s
+        private static final int MAX_SAMPLES = 96000; // 6.0s
+        private static final int MIN_PAUSE = 8800; // 0.55s
+        private static final int MIN_EMIT = 16000; // 1.0s
+        private static final int MIN_FLUSH = 4800; // 0.3s
+        private static final float SPEECH_RMS = 0.022f;
+
+        private final float[] preRoll = new float[PRE_ROLL];
+        private int preRollPos = 0;
+        private int preRollCount = 0;
+
+        private final float[] segBuf = new float[MAX_SAMPLES];
+        private int segLen = 0;
+        private boolean inSpeech = false;
+        private int quietSamples = 0;
+        private long totalSamples = 0;
+        private long segStartSample = 0;
+
+        private final float[] block = new float[FRAME];
+        private int blockPos = 0;
+
+        public void feedPcm16(byte[] buf, int byteLen, SegmentListener cb) {
+            int n = byteLen - (byteLen & 1);
+            for (int i = 0; i < n; i += 2) {
+                short s = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
+                block[blockPos++] = s / 32768.0f;
+                if (blockPos == FRAME) {
+                    processFrame(block, FRAME, cb);
+                    blockPos = 0;
+                }
+            }
+        }
+
+        public void feedFloats(float[] samples, int count, SegmentListener cb) {
+            for (int i = 0; i < count; i++) {
+                block[blockPos++] = samples[i];
+                if (blockPos == FRAME) {
+                    processFrame(block, FRAME, cb);
+                    blockPos = 0;
+                }
+            }
+        }
+
+        private void processFrame(float[] f, int len, SegmentListener cb) {
+            double sq = 0.0;
+            for (int i = 0; i < len; i++) sq += f[i] * f[i];
+            float rms = (float) Math.sqrt(sq / Math.max(1, len));
+            boolean voiced = rms >= SPEECH_RMS;
+
+            if (!inSpeech) {
+                if (voiced) {
+                    inSpeech = true;
+                    int rollCopy = Math.min(preRollCount, PRE_ROLL);
+                    segStartSample = Math.max(0L, totalSamples - rollCopy);
+                    segLen = 0;
+                    int startIdx = (preRollPos - rollCopy + PRE_ROLL) % PRE_ROLL;
+                    for (int i = 0; i < rollCopy && segLen < MAX_SAMPLES; i++) {
+                        segBuf[segLen++] = preRoll[(startIdx + i) % PRE_ROLL];
+                    }
+                    appendFrame(f, len, cb);
+                    quietSamples = 0;
+                } else {
+                    for (int i = 0; i < len; i++) {
+                        preRoll[preRollPos] = f[i];
+                        preRollPos = (preRollPos + 1) % PRE_ROLL;
+                        if (preRollCount < PRE_ROLL) preRollCount++;
+                    }
+                }
+            } else {
+                appendFrame(f, len, cb);
+                if (voiced) quietSamples = 0;
+                else quietSamples += len;
+
+                if (inSpeech && quietSamples >= MIN_PAUSE && segLen >= MIN_EMIT) {
+                    emitCurrent(cb);
+                    inSpeech = false;
+                    quietSamples = 0;
+                    preRollCount = 0;
+                    preRollPos = 0;
+                }
+            }
+            totalSamples += len;
+        }
+
+        private void appendFrame(float[] f, int len, SegmentListener cb) {
+            int rem = MAX_SAMPLES - segLen;
+            int take = Math.min(len, rem);
+            System.arraycopy(f, 0, segBuf, segLen, take);
+            segLen += take;
+            if (segLen >= MAX_SAMPLES) {
+                emitCurrent(cb);
+                segStartSample = totalSamples + take;
+                int left = len - take;
+                if (left > 0) {
+                    System.arraycopy(f, take, segBuf, 0, left);
+                    segLen = left;
+                }
+            }
+        }
+
+        private void emitCurrent(SegmentListener cb) {
+            if (segLen > 0 && cb != null) {
+                float[] copy = new float[segLen];
+                System.arraycopy(segBuf, 0, copy, 0, segLen);
+                cb.onSpeechSegment(copy, (int) (segStartSample / SR));
+            }
+            segLen = 0;
+        }
+
+        public void flush(SegmentListener cb) {
+            if (blockPos > 0) {
+                processFrame(block, blockPos, cb);
+                blockPos = 0;
+            }
+            if (inSpeech && segLen >= MIN_FLUSH) {
+                emitCurrent(cb);
+            }
+            inSpeech = false;
+            segLen = 0;
+            quietSamples = 0;
+        }
     }
 
     public synchronized File stop() {

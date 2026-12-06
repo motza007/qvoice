@@ -68,11 +68,15 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
     private VoiceRecorder recorder;
     private ProEntitlementManager proManager;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService liveAsrExec = Executors.newSingleThreadExecutor();
+    private final StringBuilder liveTranscriptBuf = new StringBuilder();
 
     private VoiceCanvasViews.StudioWaveformView waveformView;
     private TextView heroSubTv;
     private TextView bannerStatusTv;
     private TextView fabLabelTv;
+    private ScrollView liveScroll;
+    private TextView liveTranscriptTv;
     private LinearLayout libraryHost;
 
     @Override
@@ -107,6 +111,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         if (proManager != null) proManager.destroy();
         if (asrEngine != null) asrEngine.close();
         executor.shutdownNow();
+        liveAsrExec.shutdownNow();
         super.onDestroy();
     }
 
@@ -137,6 +142,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         heroSubTv = null;
         bannerStatusTv = null;
         fabLabelTv = null;
+        liveScroll = null;
+        liveTranscriptTv = null;
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(VoiceTheme.bg(lightTheme));
@@ -374,8 +381,38 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         hero.addView(waveformView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
         hero.addView(spaceV(10));
 
-        heroSubTv = new TextView(this);
         boolean rec = recorder.isRecording();
+        if (rec && ready) {
+            LinearLayout capBox = new LinearLayout(this);
+            capBox.setOrientation(LinearLayout.VERTICAL);
+            VoiceTheme.applyGlassDepth(capBox, 14, lightTheme, 4);
+            capBox.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+            TextView capHdr = new TextView(this);
+            capHdr.setText(t("LIVE CAPTION · ON-DEVICE"));
+            capHdr.setTextSize(10.5f);
+            capHdr.setTypeface(Typeface.DEFAULT_BOLD);
+            capHdr.setTextColor(VoiceTheme.ACCENT_MINT);
+            capBox.addView(capHdr);
+            capBox.addView(spaceV(4));
+
+            liveScroll = new ScrollView(this);
+            liveScroll.setVerticalScrollBarEnabled(false);
+            liveTranscriptTv = new TextView(this);
+            String snap;
+            synchronized (liveTranscriptBuf) { snap = liveTranscriptBuf.toString(); }
+            liveTranscriptTv.setText(snap.isEmpty() ? t("Listening... speak near mic for live captions") : snap);
+            liveTranscriptTv.setTextSize(13f);
+            liveTranscriptTv.setLineSpacing(0f, 1.25f);
+            liveTranscriptTv.setTextColor(VoiceTheme.textPrimary(lightTheme));
+            liveScroll.addView(liveTranscriptTv);
+            capBox.addView(liveScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96)));
+            if (!snap.isEmpty()) liveScroll.post(() -> liveScroll.fullScroll(View.FOCUS_DOWN));
+            hero.addView(capBox);
+            hero.addView(spaceV(10));
+        }
+
+        heroSubTv = new TextView(this);
         heroSubTv.setText(rec
                 ? tf("Recording... %02d:%02d", recElapsedSec / 60, recElapsedSec % 60)
                 : t("Tap Record or Import Audio to transcribe confidential meetings locally."));
@@ -809,7 +846,43 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             if (waveformView != null) waveformView.resetIdle();
             if (wav != null && wav.exists()) {
                 if (asrEngine.isModelReady()) {
-                    transcribeWavFile(wav, dur);
+                    transcribing = true;
+                    transcribeStatusText = t("Transcribing locally on CPU...");
+                    rebuildUi();
+                    final boolean pro = ProEntitlementManager.isPro(this);
+                    liveAsrExec.execute(() -> {
+                        String finalTxt;
+                        synchronized (liveTranscriptBuf) {
+                            finalTxt = liveTranscriptBuf.toString().trim();
+                        }
+                        if (!finalTxt.isEmpty()) {
+                            if (!DailyQuotaManager.canTranscribe(this, pro)) {
+                                runOnUiThread(() -> {
+                                    transcribing = false;
+                                    transcribeStatusText = "";
+                                    rebuildUi();
+                                    Toast.makeText(this, t("Daily free limit (5/5) reached — Unlock Pro for unlimited transcriptions"), Toast.LENGTH_LONG).show();
+                                    showProPaywallDialog();
+                                });
+                                return;
+                            }
+                            VoiceModels.VoiceNote note = MeetingAnalyzer.buildNote(wav.getAbsolutePath(), dur, finalTxt);
+                            VoiceRepository.upsert(this, note);
+                            DailyQuotaManager.consumeOne(this, pro);
+                            runOnUiThread(() -> {
+                                transcribing = false;
+                                transcribeStatusText = "";
+                                rebuildUi();
+                                showNoteModal(note);
+                            });
+                        } else {
+                            runOnUiThread(() -> {
+                                transcribing = false;
+                                transcribeStatusText = "";
+                                transcribeWavFile(wav, dur);
+                            });
+                        }
+                    });
                 } else {
                     VoiceModels.VoiceNote rawNote = MeetingAnalyzer.buildNote(wav.getAbsolutePath(), dur, "");
                     VoiceRepository.upsert(this, rawNote);
@@ -828,13 +901,38 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             return;
         }
         recElapsedSec = 0;
+        synchronized (liveTranscriptBuf) { liveTranscriptBuf.setLength(0); }
+        VoiceRecorder.SegmentListener segListener = asrEngine.isModelReady()
+                ? (pcm16k, startSec) -> liveAsrExec.execute(() -> {
+                    try {
+                        String segTxt = asrEngine.transcribeLiveSegment(pcm16k);
+                        if (segTxt != null && !segTxt.isEmpty()) {
+                            String snapshot;
+                            synchronized (liveTranscriptBuf) {
+                                if (liveTranscriptBuf.length() > 0) liveTranscriptBuf.append("\n\n");
+                                liveTranscriptBuf.append(OpenThaiAsrEngine.formatTimestamp(startSec))
+                                        .append(' ').append(segTxt);
+                                snapshot = liveTranscriptBuf.toString();
+                            }
+                            runOnUiThread(() -> {
+                                if (liveTranscriptTv != null) {
+                                    liveTranscriptTv.setText(snapshot);
+                                    if (liveScroll != null) liveScroll.post(() -> liveScroll.fullScroll(View.FOCUS_DOWN));
+                                }
+                            });
+                        }
+                    } catch (Throwable t) {
+                        Log.e("QVoiceAI", "live seg error", t);
+                    }
+                })
+                : null;
         recorder.start(this, (rms, sec) -> runOnUiThread(() -> {
             recElapsedSec = sec;
             if (waveformView != null) waveformView.pushLevel(rms);
             String txt = tf("Stop %02d:%02d", sec / 60, sec % 60);
             if (fabLabelTv != null) fabLabelTv.setText(txt);
             if (heroSubTv != null) heroSubTv.setText(tf("Recording... %02d:%02d", sec / 60, sec % 60));
-        }));
+        }), segListener);
         rebuildUi();
     }
 

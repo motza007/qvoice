@@ -35,6 +35,8 @@ public final class AppLang {
         m.put("Tap Record or Import Audio to transcribe confidential meetings locally.", "กดอัดเสียง หรือนำเข้า MP3/M4A/WAV — ถอดเสียงไทยในเครื่อง 100%");
         m.put("Import Audio", "นำเข้าไฟล์เสียง");
         m.put("Recording... %02d:%02d", "กำลังอัดเสียง... %02d:%02d");
+        m.put("LIVE CAPTION · ON-DEVICE", "ถอดเสียงสด · ออฟไลน์ 100%");
+        m.put("Listening... speak near mic for live captions", "กำลังฟัง... พูดใกล้ไมค์ ข้อความจะขึ้นสดทันที");
         m.put("Transcribing locally on CPU...", "กำลังถอดเสียงด้วย AI บน CPU เครื่อง...");
         m.put("Preparing audio...", "กำลังแปลงไฟล์เสียงเป็น 16 kHz...");
         m.put("Transcribing %d%% (%d/%d)...", "กำลังถอดเสียง %d%% (%d/%d ท่อน)...");

@@ -176,8 +176,15 @@ public final class OpenThaiAsrEngine {
         return String.format(Locale.US, "[%02d:%02d]", m, s);
     }
 
+    /** Transcribes a short (<= 6s) live microphone speech segment synchronously (thread-safe). */
+    public synchronized String transcribeLiveSegment(float[] audio) throws Exception {
+        ensureLoaded();
+        if (audio == null || audio.length < 800) return "";
+        return transcribeChunk(audio);
+    }
+
     /** Streams a WAV file chunk-by-chunk from disk, prefixing pause paragraphs with timestamps. */
-    public String transcribeWavStreaming(File wavFile, ProgressListener cb) throws Exception {
+    public synchronized String transcribeWavStreaming(File wavFile, ProgressListener cb) throws Exception {
         ensureLoaded();
         VoiceRecorder.WavInfo info = VoiceRecorder.inspectWav(wavFile);
         if (info.totalFrames < 800) return "";
@@ -209,7 +216,7 @@ public final class OpenThaiAsrEngine {
     }
 
     /** Pause-splitting transcriber for in-memory float[] recordings of arbitrary length. */
-    public String transcribe(float[] audio) throws Exception {
+    public synchronized String transcribe(float[] audio) throws Exception {
         ensureLoaded();
         if (audio == null || audio.length < 800) return "";
         int maxSamples = MAX_CHUNK_SEC * MelFrontend.SAMPLE_RATE;
