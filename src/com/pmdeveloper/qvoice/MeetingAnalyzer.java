@@ -62,7 +62,7 @@ public final class MeetingAnalyzer {
                 String low = turn.toLowerCase(Locale.US);
                 boolean isAction = turn.contains("ต้อง") || turn.contains("ฝาก") || turn.contains("นัด")
                         || turn.contains("ส่ง") || turn.contains("เช็ก") || turn.contains("เตรียม")
-                        || turn.contains("สรุป") || turn.contains("ภายใน") || turn.contains("ช่วย")
+                        || turn.contains("ภายใน") || turn.contains("ช่วย")
                         || turn.contains("วางแผน") || turn.contains("ตรวจสอบ")
                         || low.contains("todo") || low.contains("action") || low.contains("follow up")
                         || low.contains("send") || low.contains("prepare") || low.contains("deadline") || low.contains("schedule");
@@ -75,8 +75,14 @@ public final class MeetingAnalyzer {
         }
 
         List<String> bullets = enableSummary ? selectTopBullets(candidateBullets, keywords, 5) : Collections.emptyList();
-        if (enableSummary && bullets.isEmpty() && !turns.isEmpty()) {
-            bullets = Collections.singletonList(limitLen(turns.get(0), 108));
+        if (enableSummary && bullets.isEmpty() && turns.size() > 1) {
+            for (String cand : turns) {
+                String cleanCand = limitLen(PREFIX_PAT.matcher(cand).replaceFirst("").trim(), 108);
+                if (!cleanCand.isEmpty() && !actions.contains(limitLen(cand, 108))) {
+                    bullets = Collections.singletonList(cleanCand);
+                    break;
+                }
+            }
         }
 
         String title = pickTitle(turns, keywords);
@@ -120,7 +126,12 @@ public final class MeetingAnalyzer {
 
     /** Recomputes keywords, summary, actions, and speaker count after manual title/transcript edits. */
     public static VoiceModels.VoiceNote rebuildEditedNote(VoiceModels.VoiceNote orig, String newTitle, String newTranscript) {
-        VoiceModels.VoiceNote rebuilt = buildNote(orig.audioPath, orig.durationSec, newTranscript);
+        return rebuildEditedNote(orig, newTitle, newTranscript, true, false);
+    }
+
+    public static VoiceModels.VoiceNote rebuildEditedNote(
+            VoiceModels.VoiceNote orig, String newTitle, String newTranscript, boolean enableSummary, boolean filterFillers) {
+        VoiceModels.VoiceNote rebuilt = buildNote(orig.audioPath, orig.durationSec, newTranscript, enableSummary, filterFillers);
         String title = (newTitle != null && !newTitle.trim().isEmpty()) ? newTitle.trim() : rebuilt.title;
         return new VoiceModels.VoiceNote(
                 orig.id,
@@ -162,21 +173,20 @@ public final class MeetingAnalyzer {
         String[] blocks = text.split("\n+");
         for (String b : blocks) {
             String t = b.trim();
-            if (t.length() >= 4) out.add(t);
-        }
-        if (out.size() == 1 && out.get(0).length() > 160) {
-            // Single flat block fallback: chunk cleanly every ~110 chars at word boundaries
-            String big = out.remove(0);
-            int idx = 0;
-            while (idx < big.length()) {
-                int end = Math.min(big.length(), idx + 110);
-                if (end < big.length()) {
-                    int sp = big.lastIndexOf(' ', end);
-                    if (sp > idx + 35) end = sp;
+            if (t.length() > 140) {
+                int idx = 0;
+                while (idx < t.length()) {
+                    int end = Math.min(t.length(), idx + 100);
+                    if (end < t.length()) {
+                        int sp = t.lastIndexOf(' ', end);
+                        if (sp > idx + 35) end = sp;
+                    }
+                    String seg = t.substring(idx, end).trim();
+                    if (seg.length() >= 4) out.add(seg);
+                    idx = end;
                 }
-                String seg = big.substring(idx, end).trim();
-                if (seg.length() >= 4) out.add(seg);
-                idx = end;
+            } else if (t.length() >= 4) {
+                out.add(t);
             }
         }
         return out;

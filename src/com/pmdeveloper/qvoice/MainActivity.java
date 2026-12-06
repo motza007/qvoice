@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -79,6 +80,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
     private VoiceCanvasViews.StudioWaveformView waveformView;
     private TextView heroSubTv;
+    private TextView heroStopLabelTv;
     private TextView bannerStatusTv;
     private TextView fabLabelTv;
     private ScrollView liveScroll;
@@ -116,7 +118,13 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         if (recorder != null && recorder.isRecording()) recorder.stop();
         RecordingKeepAliveService.stop(this);
         if (proManager != null) proManager.destroy();
-        if (asrEngine != null) asrEngine.close();
+        final OpenThaiAsrEngine eng = asrEngine;
+        asrEngine = null;
+        if (eng != null) {
+            new Thread(() -> {
+                try { eng.close(); } catch (Throwable ignored) {}
+            }, "qvoice-ort-close").start();
+        }
         executor.shutdownNow();
         liveAsrExec.shutdownNow();
         super.onDestroy();
@@ -259,7 +267,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
         menuBtn.setClickable(true);
         menuBtn.setOnClickListener(v -> showMenuSheet());
-        row.addView(menuBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        row.addView(menuBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         return row;
     }
 
@@ -373,7 +381,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         if (!ready && !downloading) {
             TextView dlPill = new TextView(this);
-            dlPill.setText("134 MB");
+            dlPill.setText("162 MB");
             dlPill.setTextSize(11f);
             dlPill.setTypeface(Typeface.DEFAULT_BOLD);
             dlPill.setTextColor(Color.WHITE);
@@ -393,7 +401,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
         gearBtn.setClickable(true);
         gearBtn.setOnClickListener(v -> showTranscriptionSettingsDialog());
-        statusRow.addView(gearBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        statusRow.addView(gearBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         hero.addView(statusRow);
         hero.addView(spaceV(10));
@@ -447,13 +455,16 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setClipChildren(false);
         btnRow.setClipToPadding(false);
-        btnRow.addView(actionButton(rec ? R.drawable.ic_stop : R.drawable.ic_mic,
+        View heroRecBtn = actionButton(rec ? R.drawable.ic_stop : R.drawable.ic_mic,
                 rec ? tf("Stop %02d:%02d", recElapsedSec / 60, recElapsedSec % 60) : t("Record"),
-                true, v -> toggleRecording()),
-                new LinearLayout.LayoutParams(0, dp(44), 1.1f));
+                true, v -> toggleRecording());
+        heroStopLabelTv = (rec && heroRecBtn instanceof ViewGroup && ((ViewGroup) heroRecBtn).getChildCount() >= 3
+                && ((ViewGroup) heroRecBtn).getChildAt(2) instanceof TextView)
+                ? (TextView) ((ViewGroup) heroRecBtn).getChildAt(2) : null;
+        btnRow.addView(heroRecBtn, new LinearLayout.LayoutParams(0, dp(48), 1.1f));
         btnRow.addView(spaceH(8));
         btnRow.addView(actionButton(R.drawable.ic_download, t("Import Audio"), false, v -> pickAudioFile()),
-                new LinearLayout.LayoutParams(0, dp(44), 1f));
+                new LinearLayout.LayoutParams(0, dp(48), 1f));
         hero.addView(btnRow);
         parent.addView(hero);
         parent.addView(spaceV(14));
@@ -568,9 +579,10 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         card.addView(ttl);
 
         TextView meta = new TextView(this);
+        String durStr = AppLang.formatDuration(this, n.durationSec);
         meta.setText(n.speakerCount > 0
-                ? tf("%d speakers · %d sec · %d actions", n.speakerCount, n.durationSec, n.actionItems.size())
-                : tf("%d sec · %d action items", n.durationSec, n.actionItems.size()));
+                ? tf("%d speakers · %s · %d actions", n.speakerCount, durStr, n.actionItems.size())
+                : tf("%s · %d action items", durStr, n.actionItems.size()));
         meta.setTextSize(12f);
         meta.setTextColor(VoiceTheme.cyan(lightTheme));
         card.addView(meta);
@@ -578,7 +590,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         if (!n.transcript.isEmpty()) {
             card.addView(spaceV(4));
             TextView preview = new TextView(this);
-            preview.setText(n.transcript);
+            String shortPrev = n.transcript.length() > 180 ? n.transcript.substring(0, 179) + "…" : n.transcript;
+            preview.setText(shortPrev);
             preview.setTextSize(12.5f);
             preview.setTextColor(VoiceTheme.textMuted(lightTheme));
             preview.setMaxLines(2);
@@ -617,13 +630,16 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             playerBar.setPadding(dp(10), dp(6), dp(12), dp(6));
 
             FrameLayout playBtn = new FrameLayout(this);
-            playBtn.setBackground(VoiceTheme.luminousPill(this, 18));
+            playBtn.setBackground(VoiceTheme.luminousPill(this, 24));
             ImageView playIcon = VoiceTheme.vectorIcon(this, R.drawable.ic_play, 18, Color.WHITE);
             playBtn.addView(playIcon, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
-            playerBar.addView(playBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+            playerBar.addView(playBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
             playerBar.addView(spaceH(8));
 
             SeekBar seek = new SeekBar(this);
+            ColorStateList violetTint = ColorStateList.valueOf(VoiceTheme.ACCENT_VIOLET);
+            seek.setThumbTintList(violetTint);
+            seek.setProgressTintList(violetTint);
             playerBar.addView(seek, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             playerBar.addView(spaceH(6));
 
@@ -794,11 +810,11 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setClipChildren(false);
         row2.setClipToPadding(false);
-        row2.addView(actionButton(R.drawable.ic_book, t("Export Word (.docx)"), false, v -> shareDocx(n)),
-                new LinearLayout.LayoutParams(0, dp(46), 1f));
+        row2.addView(actionButton(R.drawable.ic_doc, t("Export .docx"), false, v -> shareDocx(n)),
+                new LinearLayout.LayoutParams(0, dp(48), 1f));
         row2.addView(spaceH(8));
         row2.addView(actionButton(R.drawable.ic_book, t("Export .md"), false, v -> shareMarkdown(n)),
-                new LinearLayout.LayoutParams(0, dp(46), 1f));
+                new LinearLayout.LayoutParams(0, dp(48), 1f));
         outer.addView(row2);
         outer.addView(spaceV(8));
 
@@ -806,16 +822,16 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         row3.setOrientation(LinearLayout.HORIZONTAL);
         row3.setClipChildren(false);
         row3.setClipToPadding(false);
-        row3.addView(actionButton(R.drawable.ic_save, t("Copy Text"), false, v -> {
+        row3.addView(actionButton(R.drawable.ic_cards, t("Copy Text"), false, v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Transcript", n.transcript));
             Toast.makeText(this, t("Copied!"), Toast.LENGTH_SHORT).show();
-        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        }), new LinearLayout.LayoutParams(0, dp(48), 1f));
         row3.addView(spaceH(8));
         row3.addView(actionButton(R.drawable.ic_edit, t("Edit Text"), false, v -> {
             dlg.dismiss();
             showEditNoteDialog(n);
-        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        }), new LinearLayout.LayoutParams(0, dp(48), 1f));
         outer.addView(row3);
         outer.addView(spaceV(8));
 
@@ -827,14 +843,14 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             row4.addView(actionButton(R.drawable.ic_mic, t("Rename Speakers"), false, v -> {
                 dlg.dismiss();
                 showRenameSpeakersDialog(n);
-            }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+            }), new LinearLayout.LayoutParams(0, dp(48), 1f));
             row4.addView(spaceH(8));
         }
         row4.addView(actionButton(R.drawable.ic_close, t("Delete"), false, v -> {
             VoiceRepository.delete(this, n.id);
             dlg.dismiss();
             rebuildUi();
-        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        }), new LinearLayout.LayoutParams(0, dp(48), 1f));
         outer.addView(row4);
 
         dlg.setContentView(outer);
@@ -906,7 +922,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         box.addView(actionButton(R.drawable.ic_save, t("Save Changes"), true, v -> {
             VoiceModels.VoiceNote saved = MeetingAnalyzer.rebuildEditedNote(
-                    n, titleEt.getText().toString(), bodyEt.getText().toString());
+                    n, titleEt.getText().toString(), bodyEt.getText().toString(),
+                    VoicePrefs.isSummaryEnabled(this), VoicePrefs.isFilterFillersEnabled(this));
             VoiceRepository.upsert(this, saved);
             dlg.dismiss();
             rebuildUi();
@@ -1029,7 +1046,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         boolean asrOk = asrEngine.isModelReady();
         boolean spkOk = asrEngine.isSpeakerModelReady();
         String modelBtnLabel = !asrOk
-                ? t("Install / Refresh AI Model (134 MB)")
+                ? t("Install / Refresh AI Model (162 MB)")
                 : (!spkOk ? t("Upgrade Speakers (+28 MB)") : t("OpenThai2.1-ASR-Edge Ready (Offline 100%)"));
         sheet.addView(actionButton(R.drawable.ic_download, modelBtnLabel,
                 !asrOk || !spkOk, v -> { dlg.dismiss(); startModelDownload(); }));
@@ -1138,7 +1155,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         box.setPadding(dp(18), dp(18), dp(18), dp(18));
 
         TextView tv = new TextView(this);
-        tv.setText(t("Download required to run offline transcription (OpenThai2.1-ASR-Edge, 134 MB). Download now?"));
+        tv.setText(t("Download required to run offline transcription (OpenThai2.1-ASR-Edge, 162 MB). Download now?"));
         tv.setTextSize(14f);
         tv.setTextColor(VoiceTheme.textPrimary(lightTheme));
         box.addView(tv);
@@ -1247,8 +1264,19 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         }
 
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, REQ_AUDIO_PERM);
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS }, REQ_AUDIO_PERM);
+            } else {
+                requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, REQ_AUDIO_PERM);
+            }
             return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("notif_asked", false)) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("notif_asked", true).apply();
+            requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_AUDIO_PERM + 1);
         }
         recElapsedSec = 0;
         synchronized (liveTranscriptBuf) { liveTranscriptBuf.setLength(0); }
@@ -1283,6 +1311,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             if (waveformView != null) waveformView.pushLevel(rms);
             String txt = tf("Stop %02d:%02d", sec / 60, sec % 60);
             if (fabLabelTv != null) fabLabelTv.setText(txt);
+            if (heroStopLabelTv != null) heroStopLabelTv.setText(txt);
             if (heroSubTv != null) heroSubTv.setText(tf("Recording... %02d:%02d", sec / 60, sec % 60));
         }), segListener);
         RecordingKeepAliveService.start(this);
@@ -1336,7 +1365,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 runOnUiThread(() -> {
                     preparingAudio = false;
                     rebuildUi();
-                    Toast.makeText(this, tf("Export failed: %s", e.getMessage()), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, tf("Import failed: %s", e.getMessage()), Toast.LENGTH_LONG).show();
                 });
             }
         });
@@ -1386,7 +1415,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                     transcribing = false;
                     transcribeStatusText = "";
                     rebuildUi();
-                    Toast.makeText(this, tf("Export failed: %s", t.getMessage()), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, tf("Transcription failed: %s", t.getMessage()), Toast.LENGTH_LONG).show();
                 });
             }
         });
@@ -1418,7 +1447,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                         new Intent(Intent.ACTION_SEND)
                                 .setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
                                 .putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                        t("Export Word (.docx)"))));
+                        t("Export .docx"))));
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(this, tf("Export failed: %s", e.getMessage()), Toast.LENGTH_LONG).show());
             }

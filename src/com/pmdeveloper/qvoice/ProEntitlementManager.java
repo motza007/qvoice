@@ -80,7 +80,13 @@ public class ProEntitlementManager {
                 .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
                 .setListener((br, purchases) -> {
                     if (br.getResponseCode() == BillingClient.BillingResponseCode.OK && purchases != null) {
-                        handlePurchases(purchases, true);
+                        boolean owned = handlePurchases(purchases, true);
+                        if (owned) {
+                            setProCached(true);
+                            if (listener != null) {
+                                main.post(() -> listener.onBillingMessage(AppLang.t(activity, "QVoice Pro unlocked!")));
+                            }
+                        }
                     }
                 })
                 .build();

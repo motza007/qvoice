@@ -44,8 +44,8 @@ public final class AppLang {
 
         m.put("No recordings yet — tap + Record or Import Audio", "ยังไม่มีบันทึกเสียง — แตะ + อัดเสียง หรือ นำเข้าไฟล์เสียง");
         m.put("Search transcripts or action items...", "ค้นหาคำถอดเสียงหรือรายการต้องทำ...");
-        m.put("%d sec · %d action items", "%d วินาที · งานต้องทำ %d ข้อ");
-        m.put("%d speakers · %d sec · %d actions", "ผู้พูด %d คน · %d วินาที · %d งานต้องทำ");
+        m.put("%s · %d action items", "%s · งานต้องทำ %d ข้อ");
+        m.put("%d speakers · %s · %d actions", "ผู้พูด %d คน · %s · งาน %d ข้อ");
 
         m.put("Meeting Transcript", "บทถอดเสียงการประชุม");
         m.put("KEYWORDS", "คำสำคัญ (KEYWORDS)");
@@ -68,11 +68,11 @@ public final class AppLang {
         m.put("Remove Filler Words", "ตัดคำติดปาก (เออ, อ่า, นะฮะ)");
         m.put("Separate Speakers", "แยกผู้พูด (ผู้พูด 1, 2)");
         m.put("Turn off to keep every spoken word as plain text", "ปิดเพื่อแสดงทุกคำพูดเป็นข้อความล้วนต่อเนื่อง");
-        m.put("Export Word (.docx)", "Word (.docx)");
+        m.put("Export .docx", "ส่งออก .docx");
         m.put("Done", "เสร็จสิ้น");
         m.put("Copy Text", "คัดลอกข้อความ");
         m.put("Share Minutes (LINE)", "แชร์ภาพสรุป (LINE)");
-        m.put("Export .md", "ส่งออก Markdown");
+        m.put("Export .md", "ส่งออก .md");
         m.put("Copied!", "คัดลอกเรียบร้อยแล้ว");
         m.put("Delete", "ลบ");
         m.put("Close", "ปิด");
@@ -85,7 +85,7 @@ public final class AppLang {
         m.put("Unlock QVoice Pro (%s Lifetime)", "ปลดล็อก QVoice Pro (%s ตลอดชีพ)");
         m.put("QVoice Pro Active (Unlimited)", "QVoice Pro ใช้งานอยู่ (ไม่จำกัด)");
         m.put("Restore Purchase", "กู้คืนสิทธิ์การซื้อ (Restore Purchase)");
-        m.put("Install / Refresh AI Model (134 MB)", "ติดตั้ง / อัปเดตโมเดล OpenThai2.1 (134 MB)");
+        m.put("Install / Refresh AI Model (162 MB)", "ติดตั้ง / อัปเดตโมเดล OpenThai2.1 (162 MB)");
         m.put("Audio & transcripts never leave your phone. Download runs directly from iApp OpenThai HuggingFace.", "เสียงและรายงานประชุมทั้งหมดประมวลผลในเครื่อง 100% ไม่เคยส่งขึ้นคลาวด์");
 
         m.put("Unlock QVoice Pro (%s · One-Time)", "ปลดล็อก QVoice Pro (%s · จ่ายครั้งเดียว)");
@@ -95,7 +95,7 @@ public final class AppLang {
         m.put("100% private audio — zero cloud uploads, zero subscriptions", "เสียงลับองค์กรไม่หลุดออกนอกเครื่อง ไร้ค่ารายเดือน");
         m.put("Buy Lifetime Pro (%s)", "ซื้อสิทธิ์ Pro ตลอดชีพ (%s)");
 
-        m.put("Download required to run offline transcription (OpenThai2.1-ASR-Edge, 134 MB). Download now?", "ต้องดาวน์โหลดโมเดล OpenThai2.1 (134 MB) ลงเครื่องครั้งแรกก่อนเริ่มถอดเสียง ดาวน์โหลดเลยไหมครับ?");
+        m.put("Download required to run offline transcription (OpenThai2.1-ASR-Edge, 162 MB). Download now?", "ต้องดาวน์โหลดโมเดล OpenThai2.1 (162 MB) ลงเครื่องครั้งแรกก่อนเริ่มถอดเสียง ดาวน์โหลดเลยไหมครับ?");
         m.put("Download Now", "ดาวน์โหลดเลย");
         m.put("Cancel", "ยกเลิก");
         m.put("AI model downloaded and ready!", "โหลดโมเดล OpenThai2.1 สำเร็จ พร้อมถอดเสียงออฟไลน์แล้ว!");
@@ -104,8 +104,11 @@ public final class AppLang {
         m.put("Daily free limit (5/5) reached — Unlock Pro for unlimited transcriptions", "ใช้สิทธิ์ฟรีครบ 5 ครั้งวันนี้แล้ว — ปลดล็อก Pro เพื่อถอดเสียงไม่จำกัด");
         m.put("Checking Play Store...", "กำลังตรวจสอบ Play Store...");
         m.put("Play Store unavailable offline — check connection to buy or restore", "ไม่สามารถเชื่อมต่อ Play Store ได้ — กรุณาเช็กอินเทอร์เน็ตเพื่อซื้อหรือกู้คืนสิทธิ์");
+        m.put("QVoice Pro unlocked!", "ปลดล็อก QVoice Pro เรียบร้อยแล้ว!");
         m.put("Pro license restored!", "กู้คืนสิทธิ์ Pro เรียบร้อยแล้ว!");
         m.put("No previous purchase found for this Google account", "ไม่พบประวัติการสั่งซื้อในบัญชี Google นี้");
+        m.put("Import failed: %s", "นำเข้าไฟล์เสียงไม่สำเร็จ: %s");
+        m.put("Transcription failed: %s", "ถอดเสียงไม่สำเร็จ: %s");
         m.put("Export failed: %s", "ส่งออกไม่สำเร็จ: %s");
         m.put("Recording saved (tap Download Model to transcribe offline)", "บันทึกไฟล์เสียงแล้ว (กดดาวน์โหลดโมเดล AI เพื่อถอดข้อความออฟไลน์ได้ทันที)");
         EN_TO_TH = Collections.unmodifiableMap(m);
@@ -147,5 +150,23 @@ public final class AppLang {
 
     public static String tf(Context ctx, String enFmt, Object... args) {
         return String.format(isThai(ctx) ? Locale.forLanguageTag("th-TH") : Locale.US, t(ctx, enFmt), args);
+    }
+
+    public static String formatDuration(Context ctx, int sec) {
+        boolean th = isThai(ctx);
+        int s = Math.max(0, sec);
+        if (s < 60) return s + (th ? " วินาที" : "s");
+        int m = s / 60;
+        int remS = s % 60;
+        if (m < 60) {
+            return th
+                    ? (remS == 0 ? m + " นาที" : m + " นาที " + remS + " วิ.")
+                    : String.format(Locale.US, "%dm %02ds", m, remS);
+        }
+        int h = m / 60;
+        int remM = m % 60;
+        return th
+                ? String.format(Locale.US, "%d ชม. %02d นาที", h, remM)
+                : String.format(Locale.US, "%dh %02dm", h, remM);
     }
 }

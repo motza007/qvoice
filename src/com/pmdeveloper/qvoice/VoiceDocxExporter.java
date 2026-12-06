@@ -47,7 +47,7 @@ public final class VoiceDocxExporter {
 
         // 2. Metadata Bar
         StringBuilder meta = new StringBuilder();
-        meta.append(isThai ? "ความยาว: " : "Duration: ").append(fmtDur(n.durationSec));
+        meta.append(isThai ? "ความยาว: " : "Duration: ").append(fmtDur(n.durationSec, isThai));
         if (n.speakerCount > 0) {
             meta.append(isThai ? "  |  ผู้พูด: " : "  |  Speakers: ").append(n.speakerCount).append(isThai ? " คน" : "");
         }
@@ -109,12 +109,17 @@ public final class VoiceDocxExporter {
                 + "</w:document>\n";
     }
 
-    private static String fmtDur(int sec) {
-        if (sec < 60) return sec + "s";
+    private static String fmtDur(int sec, boolean isThai) {
+        if (sec < 60) return sec + (isThai ? " วินาที" : "s");
         int m = sec / 60;
         int s = sec % 60;
-        return m >= 60
-                ? String.format(java.util.Locale.US, "%dh %02dm", m / 60, m % 60)
+        if (m >= 60) {
+            return isThai
+                    ? String.format(java.util.Locale.US, "%d ชม. %02d นาที", m / 60, m % 60)
+                    : String.format(java.util.Locale.US, "%dh %02dm", m / 60, m % 60);
+        }
+        return isThai
+                ? (s == 0 ? m + " นาที" : String.format(java.util.Locale.US, "%d นาที %02d วินาที", m, s))
                 : String.format(java.util.Locale.US, "%dm %02ds", m, s);
     }
 
