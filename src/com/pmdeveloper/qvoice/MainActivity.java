@@ -863,12 +863,15 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         rebuildUi();
         executor.execute(() -> {
             try {
+                long td0 = System.currentTimeMillis();
                 File dir = new File(getFilesDir(), "recordings");
                 if (!dir.exists()) dir.mkdirs();
                 File dst = new File(dir, "imp_" + System.currentTimeMillis() + ".wav");
                 AudioDecoder.decodeTo16kMonoWav(this, uri, dst);
                 VoiceRecorder.WavInfo wavInfo = VoiceRecorder.inspectWav(dst);
                 int realDurSec = Math.max(1, wavInfo.durationSec);
+                long decodeMs = System.currentTimeMillis() - td0;
+                Log.i("QVoiceBench", "DECODE_DONE durSec=" + realDurSec + " decodeMs=" + decodeMs);
                 runOnUiThread(() -> {
                     preparingAudio = false;
                     if (asrEngine.isModelReady()) transcribeWavFile(dst, realDurSec);
@@ -902,12 +905,17 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             try {
                 VoiceRecorder.WavInfo wavInfo = VoiceRecorder.inspectWav(wav);
                 int sec = wavInfo.durationSec > 0 ? wavInfo.durationSec : fallbackSec;
+                long t0 = System.currentTimeMillis();
                 String text = asrEngine.transcribeWavStreaming(wav, (chunkIdx, totalChunks, pct, elapsedMs) ->
                         runOnUiThread(() -> {
                             transcribeStatusText = tf("Transcribing %d%% (%d/%d)...", pct, chunkIdx, totalChunks);
                             if (bannerStatusTv != null) bannerStatusTv.setText(transcribeStatusText);
                             if (heroSubTv != null) heroSubTv.setText(transcribeStatusText);
                         }));
+                long dtMs = System.currentTimeMillis() - t0;
+                Log.i("QVoiceBench", String.format(Locale.US, "ASR_DONE durSec=%d elapsedMs=%d xRT=%.2f chars=%d sample=%s",
+                        sec, dtMs, (sec * 1000.0) / Math.max(1L, dtMs), text.length(),
+                        text.substring(0, Math.min(120, text.length())).replace('\n', ' ')));
                 VoiceModels.VoiceNote note = MeetingAnalyzer.buildNote(wav.getAbsolutePath(), sec, text);
                 VoiceRepository.upsert(this, note);
                 DailyQuotaManager.consumeOne(this, pro);
