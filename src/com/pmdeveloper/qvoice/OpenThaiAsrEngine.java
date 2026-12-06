@@ -38,7 +38,7 @@ public final class OpenThaiAsrEngine {
     private static final int[] DURATIONS = { 0, 1, 2, 3, 4 };
     private static final int MAX_SYMBOLS = 10;
     private static final int PRED_HIDDEN = 640;
-    private static final int MAX_CHUNK_SEC = 240;
+    private static final int MAX_CHUNK_SEC = 90;
 
     public interface DownloadProgress {
         void onProgress(int pct, String stage);
@@ -129,6 +129,7 @@ public final class OpenThaiAsrEngine {
             so.setIntraOpNumThreads(encThreads);
             so.setInterOpNumThreads(1);
             so.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            so.setCPUArenaAllocator(false);
             so.addConfigEntry("session.intra_op.allow_spinning", "0");
             encSession = env.createSession(new File(modelsDir, FILE_ENCODER).getAbsolutePath(), so);
         }
@@ -137,6 +138,7 @@ public final class OpenThaiAsrEngine {
             so1.setIntraOpNumThreads(1);
             so1.setInterOpNumThreads(1);
             so1.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            so1.setCPUArenaAllocator(false);
             decSession = env.createSession(new File(modelsDir, FILE_DECODER).getAbsolutePath(), so1);
         }
     }

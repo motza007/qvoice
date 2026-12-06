@@ -7,18 +7,17 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.net.Uri;
 
-import java.io.BufferedOutputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 
 /**
- * Universal streaming audio decoder (MP3, M4A, AAC, OGG, FLAC, WAV -> 16kHz 16-bit mono PCM WAV).
- * Keeps RAM flat even on 1-2 hour recordings by streaming decoded blocks directly to disk.
+ * High-throughput streaming audio decoder (MP3, M4A, AAC, OGG, FLAC, WAV -> 16kHz 16-bit mono PCM WAV).
+ * Uses unsynchronized 64 KB bulk byte[] I/O and non-blocking MediaCodec draining so a 60-min MP3
+ * decodes in seconds with flat RAM.
  */
 public final class AudioDecoder {
     private static final int TARGET_SR = 16000;
@@ -33,7 +32,6 @@ public final class AudioDecoder {
         try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IllegalStateException("Cannot open selected audio");
 
-            // Read initial header probe (up to 4 KB) to check uncompressed 16-bit PCM WAV fast-path
             byte[] probe = new byte[4096];
             int probeLen = 0;
             while (probeLen < probe.length) {
@@ -46,14 +44,13 @@ public final class AudioDecoder {
                 return;
             }
 
-            // Compressed format (MP3/M4A/AAC/OGG/FLAC) -> spill to temp cache file for MediaExtractor
             tmpSrc = new File(ctx.getCacheDir(), "qvoice_dec_" + System.currentTimeMillis() + ".bin");
-            try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(tmpSrc), 65536)) {
-                if (probeLen > 0) bos.write(probe, 0, probeLen);
+            try (FileOutputStream fos = new FileOutputStream(tmpSrc)) {
+                if (probeLen > 0) fos.write(probe, 0, probeLen);
                 byte[] buf = new byte[65536];
                 int n;
-                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-                bos.flush();
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                fos.flush();
             }
         }
 
@@ -73,7 +70,7 @@ public final class AudioDecoder {
         int dataStart = -1;
         int pos = 12;
         while (pos + 8 <= probeLen) {
-            String cid = new String(probe, pos, 4, java.nio.charset.StandardCharsets.US_ASCII);
+            String cid = new String(probe, pos, 4, StandardCharsets.US_ASCII);
             int csz = u32le(probe, pos + 4);
             int body = pos + 8;
             if ("fmt ".equals(cid) && body + 16 <= probeLen) {
@@ -95,12 +92,12 @@ public final class AudioDecoder {
         // Fast pass-through if already 16kHz 16-bit mono PCM WAV
         if (sampleRate == TARGET_SR && channels == 1) {
             long totalAudioBytes = 0;
-            try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(outWav), 65536)) {
-                bos.write(new byte[44]);
+            try (FileOutputStream fos = new FileOutputStream(outWav)) {
+                fos.write(new byte[44]);
                 int headAvail = Math.max(0, probeLen - dataStart);
                 if (headAvail > 0) {
                     int even = headAvail & ~1;
-                    bos.write(probe, dataStart, even);
+                    fos.write(probe, dataStart, even);
                     totalAudioBytes += even;
                 }
                 byte[] buf = new byte[65536];
@@ -108,11 +105,11 @@ public final class AudioDecoder {
                 while ((n = tail.read(buf)) > 0) {
                     int even = n & ~1;
                     if (even > 0) {
-                        bos.write(buf, 0, even);
+                        fos.write(buf, 0, even);
                         totalAudioBytes += even;
                     }
                 }
-                bos.flush();
+                fos.flush();
             }
             finalizeWavHeader(outWav, totalAudioBytes);
             return true;
@@ -120,70 +117,59 @@ public final class AudioDecoder {
 
         // Streaming downmix & linear resample for non-16kHz or stereo PCM WAV
         int frameBytes = 2 * channels;
-        double step = (double) sampleRate / TARGET_SR;
-        StreamingResampler resampler = new StreamingResampler(step);
-        long totalAudioBytes = 0;
+        StreamingResampler resampler = new StreamingResampler((double) sampleRate / TARGET_SR);
         byte[] leftover = new byte[frameBytes];
-        int leftCount = 0;
+        int[] leftRef = new int[]{ 0 };
 
-        try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(outWav), 65536)) {
-            bos.write(new byte[44]);
-            byte[] ioBuf = new byte[65536];
-            // Process remaining probe data first
+        try (BlockWavWriter writer = new BlockWavWriter(outWav)) {
             if (probeLen > dataStart) {
-                totalAudioBytes += pumpPcm16Bytes(probe, dataStart, probeLen - dataStart, channels, frameBytes, leftover, new int[]{ leftCount }, resampler, bos);
-                leftCount = resampler.tmpLeftover;
+                pumpPcm16Bytes(probe, dataStart, probeLen - dataStart, channels, frameBytes, leftover, leftRef, resampler, writer);
             }
+            byte[] ioBuf = new byte[65536];
             int n;
             while ((n = tail.read(ioBuf)) > 0) {
-                totalAudioBytes += pumpPcm16Bytes(ioBuf, 0, n, channels, frameBytes, leftover, new int[]{ leftCount }, resampler, bos);
-                leftCount = resampler.tmpLeftover;
+                pumpPcm16Bytes(ioBuf, 0, n, channels, frameBytes, leftover, leftRef, resampler, writer);
             }
-            bos.flush();
+            writer.finish();
         }
-        finalizeWavHeader(outWav, totalAudioBytes);
         return true;
     }
 
-    private static long pumpPcm16Bytes(
+    private static void pumpPcm16Bytes(
             byte[] src, int off, int len, int channels, int frameBytes,
-            byte[] leftover, int[] leftCountRef, StreamingResampler resampler, BufferedOutputStream bos) throws Exception {
-        int left = leftCountRef[0];
+            byte[] leftover, int[] leftRef, StreamingResampler resampler, BlockWavWriter writer) throws Exception {
+        int left = leftRef[0];
         int i = off;
         int end = off + len;
-        long written = 0;
 
         while (left > 0 && i < end) {
             leftover[left++] = src[i++];
             if (left == frameBytes) {
-                written += resampler.pushFrame(pcm16MonoSample(leftover, 0, channels), bos);
+                resampler.pushSample(pcm16MonoSample(leftover, 0, channels), writer);
                 left = 0;
             }
         }
         while (i + frameBytes <= end) {
-            written += resampler.pushFrame(pcm16MonoSample(src, i, channels), bos);
+            resampler.pushSample(pcm16MonoSample(src, i, channels), writer);
             i += frameBytes;
         }
         while (i < end) {
             leftover[left++] = src[i++];
         }
-        leftCountRef[0] = left;
-        resampler.tmpLeftover = left;
-        return written;
+        leftRef[0] = left;
     }
 
     private static float pcm16MonoSample(byte[] buf, int off, int channels) {
         if (channels == 1) {
             short s = (short) ((buf[off] & 0xFF) | (buf[off + 1] << 8));
-            return s / 32768.0f;
+            return s * (1.0f / 32768.0f);
         }
-        float sum = 0f;
+        int sum = 0;
         for (int c = 0; c < channels; c++) {
-            int p = off + c * 2;
-            short s = (short) ((buf[p] & 0xFF) | (buf[p + 1] << 8));
-            sum += s;
+            int p = off + (c << 1);
+            sum += (short) ((buf[p] & 0xFF) | (buf[p + 1] << 8));
         }
-        return (sum / channels) / 32768.0f;
+        return (sum / (float) channels) * (1.0f / 32768.0f);
     }
 
     private static void decodeWithMediaCodec(File srcFile, File outWav) throws Exception {
@@ -219,67 +205,115 @@ public final class AudioDecoder {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inputDone = false;
             boolean outputDone = false;
-            long totalAudioBytes = 0;
+            byte[] rawBytes = new byte[65536];
 
-            try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(outWav), 65536)) {
-                bos.write(new byte[44]);
+            try (BlockWavWriter writer = new BlockWavWriter(outWav)) {
                 while (!outputDone) {
-                    if (!inputDone) {
-                        int inIdx = codec.dequeueInputBuffer(10000);
-                        if (inIdx >= 0) {
-                            ByteBuffer inBuf = codec.getInputBuffer(inIdx);
-                            int sampleSize = extractor.readSampleData(inBuf, 0);
-                            if (sampleSize < 0) {
-                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                                inputDone = true;
-                            } else {
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.getSampleTime(), 0);
-                                extractor.advance();
-                            }
+                    boolean progressed = false;
+
+                    // Feed available input packets without artificial blocking
+                    while (!inputDone) {
+                        int inIdx = codec.dequeueInputBuffer(0);
+                        if (inIdx < 0) break;
+                        progressed = true;
+                        ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                        int sampleSize = extractor.readSampleData(inBuf, 0);
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            inputDone = true;
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.getSampleTime(), 0);
+                            extractor.advance();
                         }
                     }
 
-                    int outIdx = codec.dequeueOutputBuffer(info, 10000);
-                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        MediaFormat of = codec.getOutputFormat();
-                        if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) srcSr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
-                        if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) srcCh = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
-                        if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEnc = of.getInteger(MediaFormat.KEY_PCM_ENCODING);
-                        resampler.setStep((double) srcSr / TARGET_SR);
-                    } else if (outIdx >= 0) {
-                        ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
-                        if (outBuf != null && info.size > 0) {
-                            outBuf.position(info.offset);
-                            outBuf.limit(info.offset + info.size);
-                            ByteBuffer le = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN);
-                            if (pcmEnc == AudioFormat.ENCODING_PCM_FLOAT) {
-                                int nFrames = info.size / (4 * Math.max(1, srcCh));
-                                for (int f = 0; f < nFrames; f++) {
-                                    float sum = 0f;
-                                    for (int c = 0; c < srcCh; c++) sum += le.getFloat();
-                                    totalAudioBytes += resampler.pushFrame(sum / srcCh, bos);
-                                }
-                            } else {
-                                int nFrames = info.size / (2 * Math.max(1, srcCh));
-                                for (int f = 0; f < nFrames; f++) {
-                                    float sum = 0f;
-                                    for (int c = 0; c < srcCh; c++) sum += le.getShort();
-                                    totalAudioBytes += resampler.pushFrame((sum / srcCh) / 32768.0f, bos);
-                                }
+                    // Drain all ready decoded PCM frames in tight bulk loop
+                    while (true) {
+                        int outIdx = codec.dequeueOutputBuffer(info, progressed ? 0 : 2000);
+                        if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                            break;
+                        } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            progressed = true;
+                            MediaFormat of = codec.getOutputFormat();
+                            if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) srcSr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                            if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) srcCh = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                            if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEnc = of.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                            resampler.setStep((double) srcSr / TARGET_SR);
+                        } else if (outIdx >= 0) {
+                            progressed = true;
+                            ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                            int sz = info.size;
+                            if (outBuf != null && sz > 0) {
+                                if (rawBytes.length < sz) rawBytes = new byte[sz];
+                                outBuf.position(info.offset);
+                                outBuf.get(rawBytes, 0, sz);
+                                resampler.pushBulkBlock(rawBytes, sz, srcCh, pcmEnc == AudioFormat.ENCODING_PCM_FLOAT, writer);
                             }
-                        }
-                        codec.releaseOutputBuffer(outIdx, false);
-                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            outputDone = true;
+                            codec.releaseOutputBuffer(outIdx, false);
+                            if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                outputDone = true;
+                                break;
+                            }
+                        } else {
+                            break;
                         }
                     }
                 }
-                bos.flush();
+                writer.finish();
             }
-            finalizeWavHeader(outWav, totalAudioBytes);
         } finally {
             try { if (codec != null) { codec.stop(); codec.release(); } } catch (Throwable ignored) {}
             try { extractor.release(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Unsynchronized 64 KB buffered WAV writer with single header finalization on close/finish. */
+    private static final class BlockWavWriter implements AutoCloseable {
+        private final File wavFile;
+        private final FileOutputStream fos;
+        private final byte[] buf = new byte[65536];
+        private int pos = 0;
+        private long totalAudioBytes = 0;
+        private boolean finished = false;
+
+        BlockWavWriter(File wavFile) throws Exception {
+            this.wavFile = wavFile;
+            this.fos = new FileOutputStream(wavFile);
+            this.fos.write(new byte[44]);
+        }
+
+        void emitShort(float v) throws Exception {
+            if (v > 1f) v = 1f;
+            else if (v < -1f) v = -1f;
+            int s = Math.round(v * 32767.0f);
+            if (pos + 2 > buf.length) flushBuf();
+            buf[pos++] = (byte) (s & 0xFF);
+            buf[pos++] = (byte) ((s >> 8) & 0xFF);
+            totalAudioBytes += 2;
+        }
+
+        private void flushBuf() throws Exception {
+            if (pos > 0) {
+                fos.write(buf, 0, pos);
+                pos = 0;
+            }
+        }
+
+        void finish() throws Exception {
+            if (finished) return;
+            finished = true;
+            flushBuf();
+            fos.flush();
+            fos.close();
+            finalizeWavHeader(wavFile, totalAudioBytes);
+        }
+
+        @Override
+        public void close() throws Exception {
+            if (!finished) {
+                try { flushBuf(); } catch (Throwable ignored) {}
+                try { fos.close(); } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -288,8 +322,6 @@ public final class AudioDecoder {
         private double srcPos = 0.0;
         private long srcIndex = -1;
         private float prevSample = 0f;
-        private final byte[] out2 = new byte[2];
-        int tmpLeftover = 0;
 
         StreamingResampler(double step) {
             this.step = step;
@@ -299,33 +331,70 @@ public final class AudioDecoder {
             this.step = step;
         }
 
-        int pushFrame(float curSample, BufferedOutputStream bos) throws Exception {
+        void pushBulkBlock(byte[] raw, int size, int ch, boolean isFloat, BlockWavWriter writer) throws Exception {
+            if (isFloat) {
+                int stride = ch << 2;
+                int nFrames = size / Math.max(4, stride);
+                float invCh = 1.0f / Math.max(1, ch);
+                int off = 0;
+                for (int f = 0; f < nFrames; f++) {
+                    float sum = 0f;
+                    for (int c = 0; c < ch; c++) {
+                        int bits = (raw[off] & 0xFF)
+                                | ((raw[off + 1] & 0xFF) << 8)
+                                | ((raw[off + 2] & 0xFF) << 16)
+                                | ((raw[off + 3] & 0xFF) << 24);
+                        sum += Float.intBitsToFloat(bits);
+                        off += 4;
+                    }
+                    pushSample(sum * invCh, writer);
+                }
+            } else {
+                int stride = ch << 1;
+                int nFrames = size / Math.max(2, stride);
+                float invChScale = (1.0f / Math.max(1, ch)) * (1.0f / 32768.0f);
+                int off = 0;
+                if (ch == 2) {
+                    for (int f = 0; f < nFrames; f++) {
+                        short s0 = (short) ((raw[off] & 0xFF) | (raw[off + 1] << 8));
+                        short s1 = (short) ((raw[off + 2] & 0xFF) | (raw[off + 3] << 8));
+                        off += 4;
+                        pushSample((s0 + s1) * invChScale, writer);
+                    }
+                } else if (ch == 1) {
+                    for (int f = 0; f < nFrames; f++) {
+                        short s0 = (short) ((raw[off] & 0xFF) | (raw[off + 1] << 8));
+                        off += 2;
+                        pushSample(s0 * (1.0f / 32768.0f), writer);
+                    }
+                } else {
+                    for (int f = 0; f < nFrames; f++) {
+                        int sum = 0;
+                        for (int c = 0; c < ch; c++) {
+                            sum += (short) ((raw[off] & 0xFF) | (raw[off + 1] << 8));
+                            off += 2;
+                        }
+                        pushSample(sum * invChScale, writer);
+                    }
+                }
+            }
+        }
+
+        void pushSample(float curSample, BlockWavWriter writer) throws Exception {
             srcIndex++;
             if (srcIndex == 0) {
                 prevSample = curSample;
-                return emitShort(curSample, bos);
+                writer.emitShort(curSample);
+                return;
             }
-            int written = 0;
             while (srcPos + step <= srcIndex) {
                 srcPos += step;
                 float frac = (float) (srcPos - (srcIndex - 1));
                 if (frac < 0f) frac = 0f;
-                if (frac > 1f) frac = 1f;
-                float interp = prevSample * (1f - frac) + curSample * frac;
-                written += emitShort(interp, bos);
+                else if (frac > 1f) frac = 1f;
+                writer.emitShort(prevSample * (1f - frac) + curSample * frac);
             }
             prevSample = curSample;
-            return written;
-        }
-
-        private int emitShort(float v, BufferedOutputStream bos) throws Exception {
-            if (v > 1f) v = 1f;
-            else if (v < -1f) v = -1f;
-            short s = (short) Math.round(v * 32767.0f);
-            out2[0] = (byte) (s & 0xFF);
-            out2[1] = (byte) ((s >> 8) & 0xFF);
-            bos.write(out2, 0, 2);
-            return 2;
         }
     }
 
