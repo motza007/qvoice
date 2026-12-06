@@ -1,0 +1,3 @@
+-keepattributes SourceFile,LineNumberTable
+-keep class ai.onnxruntime.** { *; }
+-dontwarn com.google.android.gms.**
