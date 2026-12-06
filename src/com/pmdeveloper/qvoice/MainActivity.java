@@ -593,8 +593,6 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setClipChildren(false);
-        outer.setClipToPadding(false);
         outer.setBackground(VoiceTheme.modalSurface(this, 24, lightTheme));
         outer.setElevation(dp(18));
         outer.setPadding(dp(18), dp(18), dp(18), dp(18));

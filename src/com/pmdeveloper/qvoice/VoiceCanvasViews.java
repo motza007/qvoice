@@ -3,6 +3,7 @@ package com.pmdeveloper.qvoice;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
@@ -21,6 +22,7 @@ public final class VoiceCanvasViews {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private int lastW = -1, lastH = -1;
+        private Shader bgShader;
         private Shader[] orbShaders;
         private float[] orbCx, orbCy, orbR;
         private Shader[] sphereShaders;
@@ -35,15 +37,20 @@ public final class VoiceCanvasViews {
         private void prepare(int w, int h) {
             if (w <= 0 || h <= 0) return;
             lastW = w; lastH = h;
+            bgShader = lightMode
+                    ? new LinearGradient(0f, 0f, w, h,
+                            new int[]{ Color.parseColor("#D8F6FA"), Color.parseColor("#E1E4FD"), Color.parseColor("#C6C5FA") },
+                            new float[]{ 0f, 0.48f, 1f }, Shader.TileMode.CLAMP)
+                    : null;
             orbCx = new float[]{ w * 0.16f, w * 0.86f, w * 0.22f, w * 0.82f };
             orbCy = new float[]{ h * 0.12f, h * 0.34f, h * 0.68f, h * 0.88f };
             orbR  = new float[]{ w * 0.84f, w * 0.78f, w * 0.76f, w * 0.82f };
             int[] cols = lightMode
                     ? new int[]{
-                    Color.argb(130, 167, 139, 250), // Soft Lavender
-                    Color.argb(120, 103, 232, 249), // Aqua Cyan
-                    Color.argb(115, 244, 182, 214), // Rose Pearl
-                    Color.argb(120, 196, 181, 253)  // Mist Violet
+                    Color.argb(125, 124, 226, 242), // Ice Aqua #7CE2F2
+                    Color.argb(135, 158, 163, 247), // Periwinkle #9EA3F7
+                    Color.argb(120, 199, 184, 255), // Lavender #C7B8FF
+                    Color.argb(115, 158, 163, 247)  // Soft Periwinkle
             }
                     : new int[]{
                     Color.argb(135, 109, 40, 217),  // Midnight Violet
@@ -79,8 +86,13 @@ public final class VoiceCanvasViews {
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             int w = getWidth(), h = getHeight();
-            canvas.drawColor(VoiceTheme.bg(lightMode));
             if (w != lastW || h != lastH || orbShaders == null) prepare(w, h);
+            if (bgShader != null) {
+                paint.setShader(bgShader);
+                canvas.drawRect(0f, 0f, w, h, paint);
+            } else {
+                canvas.drawColor(VoiceTheme.bg(lightMode));
+            }
             if (orbShaders != null) {
                 for (int i = 0; i < 4; i++) {
                     paint.setShader(orbShaders[i]);
@@ -88,12 +100,9 @@ public final class VoiceCanvasViews {
                 }
             }
             if (sphereShaders != null) {
-                rimPaint.setStrokeWidth(Math.max(1.5f, getResources().getDisplayMetrics().density));
-                rimPaint.setColor(lightMode ? Color.argb(90, 255, 255, 255) : Color.argb(36, 255, 255, 255));
                 for (int i = 0; i < 3; i++) {
                     paint.setShader(sphereShaders[i]);
                     canvas.drawCircle(spCx[i], spCy[i], spR[i], paint);
-                    canvas.drawCircle(spCx[i], spCy[i], spR[i], rimPaint);
                 }
             }
             paint.setShader(null);
