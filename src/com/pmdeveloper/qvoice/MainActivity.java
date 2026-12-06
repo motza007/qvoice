@@ -355,6 +355,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         // 1. Live 3D Studio Waveform Card
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setClipChildren(false);
+        hero.setClipToPadding(false);
         VoiceTheme.applyGlassDepth(hero, 22, lightTheme, 12);
         hero.setPadding(dp(16), dp(14), dp(16), dp(16));
 
@@ -443,6 +445,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setClipChildren(false);
+        btnRow.setClipToPadding(false);
         btnRow.addView(actionButton(rec ? R.drawable.ic_stop : R.drawable.ic_mic,
                 rec ? tf("Stop %02d:%02d", recElapsedSec / 60, recElapsedSec % 60) : t("Record"),
                 true, v -> toggleRecording()),
@@ -589,6 +593,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setClipChildren(false);
+        outer.setClipToPadding(false);
         outer.setBackground(VoiceTheme.modalSurface(this, 24, lightTheme));
         outer.setElevation(dp(18));
         outer.setPadding(dp(18), dp(18), dp(18), dp(18));
@@ -788,6 +794,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setClipChildren(false);
+        row2.setClipToPadding(false);
         row2.addView(actionButton(R.drawable.ic_book, t("Export Word (.docx)"), false, v -> shareDocx(n)),
                 new LinearLayout.LayoutParams(0, dp(46), 1f));
         row2.addView(spaceH(8));
@@ -798,6 +806,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         LinearLayout row3 = new LinearLayout(this);
         row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.setClipChildren(false);
+        row3.setClipToPadding(false);
         row3.addView(actionButton(R.drawable.ic_save, t("Copy Text"), false, v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Transcript", n.transcript));
@@ -813,6 +823,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         LinearLayout row4 = new LinearLayout(this);
         row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.setClipChildren(false);
+        row4.setClipToPadding(false);
         if (n.speakerCount > 0) {
             row4.addView(actionButton(R.drawable.ic_mic, t("Rename Speakers"), false, v -> {
                 dlg.dismiss();
@@ -1500,7 +1512,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         LinearLayout b = new LinearLayout(this);
         b.setOrientation(LinearLayout.HORIZONTAL);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(primary ? VoiceTheme.luminousPill(this, 16) : VoiceTheme.mutedPill(this, 16, lightTheme));
+        b.setBackground(primary ? VoiceTheme.luminousPill(this, 22) : VoiceTheme.mutedPill(this, 22, lightTheme));
         VoiceTheme.applyButtonDepth(b, primary, lightTheme);
         b.setPadding(dp(12), dp(10), dp(12), dp(10));
         b.setClickable(true);
