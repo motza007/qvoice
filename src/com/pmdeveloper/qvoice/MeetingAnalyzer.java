@@ -43,32 +43,40 @@ public final class MeetingAnalyzer {
     private MeetingAnalyzer() {}
 
     public static VoiceModels.VoiceNote buildNote(String audioPath, int durationSec, String rawTranscript) {
+        return buildNote(audioPath, durationSec, rawTranscript, true, true);
+    }
+
+    public static VoiceModels.VoiceNote buildNote(
+            String audioPath, int durationSec, String rawTranscript, boolean enableSummary, boolean filterFillers) {
         String clean = cleanPreservingLines(rawTranscript);
+        if (filterFillers) clean = stripFillerWords(clean);
         List<String> turns = splitTurns(clean);
 
         int speakerCount = countSpeakers(clean);
-        List<String> keywords = extractKeywords(clean, 7);
+        List<String> keywords = enableSummary ? extractKeywords(clean, 7) : Collections.emptyList();
         List<String> actions = new ArrayList<>();
         List<String> candidateBullets = new ArrayList<>();
 
-        for (String turn : turns) {
-            String low = turn.toLowerCase(Locale.US);
-            boolean isAction = turn.contains("ต้อง") || turn.contains("ฝาก") || turn.contains("นัด")
-                    || turn.contains("ส่ง") || turn.contains("เช็ก") || turn.contains("เตรียม")
-                    || turn.contains("สรุป") || turn.contains("ภายใน") || turn.contains("ช่วย")
-                    || turn.contains("วางแผน") || turn.contains("ตรวจสอบ")
-                    || low.contains("todo") || low.contains("action") || low.contains("follow up")
-                    || low.contains("send") || low.contains("prepare") || low.contains("deadline") || low.contains("schedule");
-            if (isAction && actions.size() < 6) {
-                actions.add(limitLen(turn, 108));
-            } else {
-                candidateBullets.add(turn);
+        if (enableSummary) {
+            for (String turn : turns) {
+                String low = turn.toLowerCase(Locale.US);
+                boolean isAction = turn.contains("ต้อง") || turn.contains("ฝาก") || turn.contains("นัด")
+                        || turn.contains("ส่ง") || turn.contains("เช็ก") || turn.contains("เตรียม")
+                        || turn.contains("สรุป") || turn.contains("ภายใน") || turn.contains("ช่วย")
+                        || turn.contains("วางแผน") || turn.contains("ตรวจสอบ")
+                        || low.contains("todo") || low.contains("action") || low.contains("follow up")
+                        || low.contains("send") || low.contains("prepare") || low.contains("deadline") || low.contains("schedule");
+                if (isAction && actions.size() < 6) {
+                    actions.add(limitLen(turn, 108));
+                } else {
+                    candidateBullets.add(turn);
+                }
             }
         }
 
-        List<String> bullets = selectTopBullets(candidateBullets, keywords, 5);
-        if (bullets.isEmpty() && !turns.isEmpty()) {
-            bullets.add(limitLen(turns.get(0), 108));
+        List<String> bullets = enableSummary ? selectTopBullets(candidateBullets, keywords, 5) : Collections.emptyList();
+        if (enableSummary && bullets.isEmpty() && !turns.isEmpty()) {
+            bullets = Collections.singletonList(limitLen(turns.get(0), 108));
         }
 
         String title = pickTitle(turns, keywords);
@@ -85,6 +93,29 @@ public final class MeetingAnalyzer {
                 speakerCount,
                 System.currentTimeMillis()
         );
+    }
+
+    /** Removes common spoken Thai filler interjections while keeping line structure & meaning intact. */
+    public static String stripFillerWords(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String[] fillers = {
+                "เอ่อ", "อ่า", "อือ", "อืม", "อ๋อ", "นะฮะ", "เนี่ย", "อ่ะ", "เงี้ย", "โอ้โห", "เฮ้ย"
+        };
+        String[] lines = raw.split("\n+");
+        StringBuilder out = new StringBuilder();
+        for (String ln : lines) {
+            String s = ln;
+            for (String fl : fillers) {
+                s = s.replace(fl, " ");
+            }
+            s = s.replaceAll("(?<=\\s|^)เออ(?=\\s|$)", " ");
+            s = s.replaceAll("[ \\t]+", " ").trim();
+            if (!s.isEmpty()) {
+                if (out.length() > 0) out.append("\n\n");
+                out.append(s);
+            }
+        }
+        return out.toString();
     }
 
     /** Recomputes keywords, summary, actions, and speaker count after manual title/transcript edits. */

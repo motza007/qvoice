@@ -220,31 +220,39 @@ public final class OpenThaiAsrEngine {
         return new SpeakerDiarizer.DiarizationSession();
     }
 
-    /** Transcribes a short (<= 6s) live microphone segment with neural VAD check & speaker ID. */
+    /** Transcribes a short (<= 6s) live microphone segment with neural VAD check & optional speaker ID. */
     public synchronized LiveResult transcribeLiveSegment(float[] audio, SpeakerDiarizer.DiarizationSession ds) throws Exception {
+        return transcribeLiveSegment(audio, ds, true);
+    }
+
+    public synchronized LiveResult transcribeLiveSegment(float[] audio, SpeakerDiarizer.DiarizationSession ds, boolean separateSpeakers) throws Exception {
         ensureLoaded();
         if (audio == null || audio.length < 800) return new LiveResult(0, "");
         if (vadEngine != null) {
             List<SileroVadEngine.SpeechSpan> spans = vadEngine.detectSpeechSpans(audio);
             if (spans.isEmpty()) return new LiveResult(0, "");
         }
-        int spkId = speakerDiarizer != null ? speakerDiarizer.identifySpeaker(ds, audio) : 0;
+        int spkId = (separateSpeakers && speakerDiarizer != null) ? speakerDiarizer.identifySpeaker(ds, audio) : 0;
         String txt = transcribeChunk(audio);
         return new LiveResult(spkId, txt);
     }
 
+    public synchronized String transcribeWavStreaming(File wavFile, ProgressListener cb) throws Exception {
+        return transcribeWavStreaming(wavFile, true, cb);
+    }
+
     /**
      * Streams a WAV file chunk-by-chunk from disk, separates human speech turns via Silero VAD,
-     * identifies speakers via CAM++ embeddings, and emits timestamped turns.
+     * optionally identifies speakers via CAM++ embeddings, and emits timestamped turns.
      */
-    public synchronized String transcribeWavStreaming(File wavFile, ProgressListener cb) throws Exception {
+    public synchronized String transcribeWavStreaming(File wavFile, boolean separateSpeakers, ProgressListener cb) throws Exception {
         ensureLoaded();
         VoiceRecorder.WavInfo info = VoiceRecorder.inspectWav(wavFile);
         if (info.totalFrames < 800) return "";
 
         List<Long> cuts = VoiceRecorder.scanPauseSplitPoints(wavFile, info, MAX_CHUNK_SEC);
         int totalChunks = Math.max(1, cuts.size() - 1);
-        SpeakerDiarizer.DiarizationSession ds = new SpeakerDiarizer.DiarizationSession();
+        SpeakerDiarizer.DiarizationSession ds = separateSpeakers ? new SpeakerDiarizer.DiarizationSession() : null;
         StringBuilder out = new StringBuilder();
         long t0Ms = System.currentTimeMillis();
 
@@ -262,10 +270,9 @@ public final class OpenThaiAsrEngine {
                         ? mergeShortSpans(vadEngine.detectSpeechSpans(chunk), 16000 * 3, 16000 * 11)
                         : null;
                 if (spans == null || spans.isEmpty()) {
-                    // Fallback to direct transcription if energy exists (avoids dropping quiet speech)
                     String txt = transcribeChunk(chunk);
                     if (!txt.isEmpty()) {
-                        int spkId = speakerDiarizer != null ? speakerDiarizer.identifySpeaker(ds, chunk) : 0;
+                        int spkId = (separateSpeakers && speakerDiarizer != null) ? speakerDiarizer.identifySpeaker(ds, chunk) : 0;
                         if (out.length() > 0) out.append("\n\n");
                         out.append(formatSpeakerLine(ctx, chunkBaseSec, spkId, txt));
                         openSpeaker = spkId;
@@ -281,10 +288,10 @@ public final class OpenThaiAsrEngine {
                         String txt = transcribeChunk(turnAudio);
                         if (txt.isEmpty()) continue;
 
-                        int spkId = speakerDiarizer != null ? speakerDiarizer.identifySpeaker(ds, turnAudio) : 0;
+                        int spkId = (separateSpeakers && speakerDiarizer != null) ? speakerDiarizer.identifySpeaker(ds, turnAudio) : 0;
                         int absSec = chunkBaseSec + (sp.startSample / MelFrontend.SAMPLE_RATE);
 
-                        if (spkId > 0 && spkId == openSpeaker && openLineChars < 240 && out.length() > 0) {
+                        if ((spkId == openSpeaker) && openLineChars < 260 && out.length() > 0) {
                             out.append(' ').append(txt);
                             openLineChars += txt.length() + 1;
                         } else {

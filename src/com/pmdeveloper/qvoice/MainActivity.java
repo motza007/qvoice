@@ -32,6 +32,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -375,10 +376,23 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             dlPill.setTypeface(Typeface.DEFAULT_BOLD);
             dlPill.setTextColor(Color.WHITE);
             dlPill.setBackground(VoiceTheme.luminousPill(this, 12));
+            VoiceTheme.applyButtonDepth(dlPill, true, lightTheme);
             dlPill.setPadding(dp(10), dp(4), dp(10), dp(4));
             dlPill.setOnClickListener(v -> startModelDownload());
             statusRow.addView(dlPill);
+            statusRow.addView(spaceH(8));
         }
+
+        FrameLayout gearBtn = new FrameLayout(this);
+        gearBtn.setBackground(VoiceTheme.mutedPill(this, 11, lightTheme));
+        VoiceTheme.applyButtonDepth(gearBtn, false, lightTheme);
+        VoiceTheme.attachPressScale(gearBtn);
+        gearBtn.addView(VoiceTheme.vectorIcon(this, R.drawable.ic_settings, 18, VoiceTheme.textPrimary(lightTheme)),
+                new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        gearBtn.setClickable(true);
+        gearBtn.setOnClickListener(v -> showTranscriptionSettingsDialog());
+        statusRow.addView(gearBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
         hero.addView(statusRow);
         hero.addView(spaceV(10));
 
@@ -771,13 +785,11 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         outer.addView(actionButton(R.drawable.ic_share, t("Share Minutes (LINE)"), true, v -> shareMinutesPng(n)));
         outer.addView(spaceV(8));
+
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(actionButton(R.drawable.ic_save, t("Copy Text"), false, v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Transcript", n.transcript));
-            Toast.makeText(this, t("Copied!"), Toast.LENGTH_SHORT).show();
-        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        row2.addView(actionButton(R.drawable.ic_book, t("Export Word (.docx)"), false, v -> shareDocx(n)),
+                new LinearLayout.LayoutParams(0, dp(46), 1f));
         row2.addView(spaceH(8));
         row2.addView(actionButton(R.drawable.ic_book, t("Export .md"), false, v -> shareMarkdown(n)),
                 new LinearLayout.LayoutParams(0, dp(46), 1f));
@@ -786,25 +798,34 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         LinearLayout row3 = new LinearLayout(this);
         row3.setOrientation(LinearLayout.HORIZONTAL);
-        if (n.speakerCount > 0) {
-            row3.addView(actionButton(R.drawable.ic_mic, t("Rename Speakers"), false, v -> {
-                dlg.dismiss();
-                showRenameSpeakersDialog(n);
-            }), new LinearLayout.LayoutParams(0, dp(46), 1f));
-            row3.addView(spaceH(8));
-        }
+        row3.addView(actionButton(R.drawable.ic_save, t("Copy Text"), false, v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Transcript", n.transcript));
+            Toast.makeText(this, t("Copied!"), Toast.LENGTH_SHORT).show();
+        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        row3.addView(spaceH(8));
         row3.addView(actionButton(R.drawable.ic_edit, t("Edit Text"), false, v -> {
             dlg.dismiss();
             showEditNoteDialog(n);
         }), new LinearLayout.LayoutParams(0, dp(46), 1f));
         outer.addView(row3);
-
         outer.addView(spaceV(8));
-        outer.addView(actionButton(R.drawable.ic_close, t("Delete"), false, v -> {
+
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        if (n.speakerCount > 0) {
+            row4.addView(actionButton(R.drawable.ic_mic, t("Rename Speakers"), false, v -> {
+                dlg.dismiss();
+                showRenameSpeakersDialog(n);
+            }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+            row4.addView(spaceH(8));
+        }
+        row4.addView(actionButton(R.drawable.ic_close, t("Delete"), false, v -> {
             VoiceRepository.delete(this, n.id);
             dlg.dismiss();
             rebuildUi();
-        }));
+        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        outer.addView(row4);
 
         dlg.setContentView(outer);
         styleModalWindow(dlg, 395);
@@ -1182,7 +1203,10 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                                 });
                                 return;
                             }
-                            VoiceModels.VoiceNote note = MeetingAnalyzer.buildNote(wav.getAbsolutePath(), dur, finalTxt);
+                            VoiceModels.VoiceNote note = MeetingAnalyzer.buildNote(
+                                    wav.getAbsolutePath(), dur, finalTxt,
+                                    VoicePrefs.isSummaryEnabled(this),
+                                    VoicePrefs.isFilterFillersEnabled(this));
                             VoiceRepository.upsert(this, note);
                             DailyQuotaManager.consumeOne(this, pro);
                             runOnUiThread(() -> {
@@ -1218,11 +1242,12 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         }
         recElapsedSec = 0;
         synchronized (liveTranscriptBuf) { liveTranscriptBuf.setLength(0); }
-        final SpeakerDiarizer.DiarizationSession liveSpkSession = asrEngine.createDiarizationSession();
+        final boolean sepSpeakers = VoicePrefs.isSeparateSpeakersEnabled(this);
+        final SpeakerDiarizer.DiarizationSession liveSpkSession = sepSpeakers ? asrEngine.createDiarizationSession() : null;
         VoiceRecorder.SegmentListener segListener = asrEngine.isModelReady()
                 ? (pcm16k, startSec) -> liveAsrExec.execute(() -> {
                     try {
-                        OpenThaiAsrEngine.LiveResult res = asrEngine.transcribeLiveSegment(pcm16k, liveSpkSession);
+                        OpenThaiAsrEngine.LiveResult res = asrEngine.transcribeLiveSegment(pcm16k, liveSpkSession, sepSpeakers);
                         if (res.text != null && !res.text.isEmpty()) {
                             String line = OpenThaiAsrEngine.formatSpeakerLine(this, startSec, res.speakerId, res.text);
                             String snapshot;
@@ -1322,7 +1347,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 VoiceRecorder.WavInfo wavInfo = VoiceRecorder.inspectWav(wav);
                 int sec = wavInfo.durationSec > 0 ? wavInfo.durationSec : fallbackSec;
                 long t0 = System.currentTimeMillis();
-                String text = asrEngine.transcribeWavStreaming(wav, (chunkIdx, totalChunks, pct, elapsedMs) ->
+                boolean sepSpeakers = VoicePrefs.isSeparateSpeakersEnabled(this);
+                String text = asrEngine.transcribeWavStreaming(wav, sepSpeakers, (chunkIdx, totalChunks, pct, elapsedMs) ->
                         runOnUiThread(() -> {
                             transcribeStatusText = tf("Transcribing %d%% (%d/%d)...", pct, chunkIdx, totalChunks);
                             if (bannerStatusTv != null) bannerStatusTv.setText(transcribeStatusText);
@@ -1332,7 +1358,10 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 Log.i("QVoiceBench", String.format(Locale.US, "ASR_DONE durSec=%d elapsedMs=%d xRT=%.2f chars=%d sample=%s",
                         sec, dtMs, (sec * 1000.0) / Math.max(1L, dtMs), text.length(),
                         text.substring(0, Math.min(120, text.length())).replace('\n', ' ')));
-                VoiceModels.VoiceNote note = MeetingAnalyzer.buildNote(wav.getAbsolutePath(), sec, text);
+                VoiceModels.VoiceNote note = MeetingAnalyzer.buildNote(
+                        wav.getAbsolutePath(), sec, text,
+                        VoicePrefs.isSummaryEnabled(this),
+                        VoicePrefs.isFilterFillersEnabled(this));
                 VoiceRepository.upsert(this, note);
                 DailyQuotaManager.consumeOne(this, pro);
                 runOnUiThread(() -> {
@@ -1368,6 +1397,86 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         });
     }
 
+    private void shareDocx(VoiceModels.VoiceNote n) {
+        executor.execute(() -> {
+            try {
+                File docx = new File(VoiceShareProvider.getSharedDir(this),
+                        "QVoice_Minutes_" + System.currentTimeMillis() + ".docx");
+                VoiceDocxExporter.writeDocxToFile(docx, n, AppLang.isThai(this));
+                Uri u = VoiceShareProvider.getUriForFile(docx);
+                runOnUiThread(() -> startActivity(Intent.createChooser(
+                        new Intent(Intent.ACTION_SEND)
+                                .setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                                .putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                        t("Export Word (.docx)"))));
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, tf("Export failed: %s", e.getMessage()), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private void showTranscriptionSettingsDialog() {
+        Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(VoiceTheme.modalSurface(this, 24, lightTheme));
+        box.setElevation(dp(18));
+        box.setPadding(dp(18), dp(18), dp(18), dp(18));
+
+        TextView ttl = new TextView(this);
+        ttl.setText(t("Transcription Settings"));
+        ttl.setTextSize(17f);
+        ttl.setTypeface(Typeface.DEFAULT_BOLD);
+        ttl.setTextColor(VoiceTheme.textPrimary(lightTheme));
+        box.addView(ttl);
+        box.addView(spaceV(4));
+
+        TextView sub = new TextView(this);
+        sub.setText(t("Turn off to keep every spoken word as plain text"));
+        sub.setTextSize(12f);
+        sub.setTextColor(VoiceTheme.textMuted(lightTheme));
+        box.addView(sub);
+        box.addView(spaceV(12));
+
+        box.addView(buildSettingSwitchRow(t("Summary & Keywords"),
+                VoicePrefs.isSummaryEnabled(this), v -> VoicePrefs.setSummaryEnabled(this, v)));
+        box.addView(spaceV(8));
+        box.addView(buildSettingSwitchRow(t("Remove Filler Words"),
+                VoicePrefs.isFilterFillersEnabled(this), v -> VoicePrefs.setFilterFillersEnabled(this, v)));
+        box.addView(spaceV(8));
+        box.addView(buildSettingSwitchRow(t("Separate Speakers"),
+                VoicePrefs.isSeparateSpeakersEnabled(this), v -> VoicePrefs.setSeparateSpeakersEnabled(this, v)));
+        box.addView(spaceV(14));
+
+        box.addView(actionButton(R.drawable.ic_check, t("Done"), true, v -> dlg.dismiss()));
+        dlg.setContentView(box);
+        styleModalWindow(dlg, 375);
+        dlg.show();
+    }
+
+    private View buildSettingSwitchRow(String label, boolean checked, java.util.function.Consumer<Boolean> onToggle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(VoiceTheme.modalInput(this, 14, lightTheme));
+        row.setPadding(dp(14), dp(10), dp(12), dp(10));
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(13.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(VoiceTheme.textPrimary(lightTheme));
+        row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(spaceH(8));
+
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener((btn, isChecked) -> onToggle.accept(isChecked));
+        row.addView(sw);
+        return row;
+    }
+
     private void shareMarkdown(VoiceModels.VoiceNote n) {
         executor.execute(() -> {
             try {
@@ -1391,8 +1500,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         LinearLayout b = new LinearLayout(this);
         b.setOrientation(LinearLayout.HORIZONTAL);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(primary ? VoiceTheme.luminousPill(this, 16) : VoiceTheme.modalInput(this, 16, lightTheme));
-        b.setElevation(primary ? dp(6) : dp(2));
+        b.setBackground(primary ? VoiceTheme.luminousPill(this, 16) : VoiceTheme.mutedPill(this, 16, lightTheme));
+        VoiceTheme.applyButtonDepth(b, primary, lightTheme);
         b.setPadding(dp(12), dp(10), dp(12), dp(10));
         b.setClickable(true);
         VoiceTheme.attachPressScale(b);

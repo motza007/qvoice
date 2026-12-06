@@ -56,6 +56,7 @@ public class VoiceShareProvider extends ContentProvider {
     public String getType(Uri uri) {
         String name = uri != null ? uri.getLastPathSegment() : "";
         String lower = name != null ? name.toLowerCase(Locale.US) : "";
+        if (lower.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
         if (lower.endsWith(".md")) return "text/markdown";
         if (lower.endsWith(".txt")) return "text/plain";
         if (lower.endsWith(".png")) return "image/png";

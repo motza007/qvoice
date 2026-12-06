@@ -63,6 +63,13 @@ public final class AppLang {
         m.put("Save Changes", "บันทึกการแก้ไข");
         m.put("Saved!", "บันทึกเรียบร้อยแล้ว!");
         m.put("Play Audio", "เล่นเสียง");
+        m.put("Transcription Settings", "ตั้งค่าการถอดเสียง");
+        m.put("Summary & Keywords", "สรุปประเด็น & คำสำคัญ");
+        m.put("Remove Filler Words", "ตัดคำติดปาก (เออ, อ่า, นะฮะ)");
+        m.put("Separate Speakers", "แยกผู้พูด (ผู้พูด 1, 2)");
+        m.put("Turn off to keep every spoken word as plain text", "ปิดเพื่อแสดงทุกคำพูดเป็นข้อความล้วนต่อเนื่อง");
+        m.put("Export Word (.docx)", "Word (.docx)");
+        m.put("Done", "เสร็จสิ้น");
         m.put("Copy Text", "คัดลอกข้อความ");
         m.put("Share Minutes (LINE)", "แชร์ภาพสรุป (LINE)");
         m.put("Export .md", "ส่งออก Markdown");
