@@ -1,41 +1,73 @@
 package com.pmdeveloper.qvoice;
 
+import java.text.BreakIterator;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Pure-Java Meeting Minutes Extractor: splits raw speech transcripts into clean plain-text
- * summary bullets & Thai/English action items with ZERO raw JSON/Markdown artifacts (KAIZEN-016).
+ * Pure-Java Smart Meeting Minutes Extractor:
+ * - Preserves turn newlines ([MM:SS] Speaker N: ...) instead of flattening transcripts
+ * - Uses Thai BreakIterator + TF/Entity scoring to extract top Keywords & Key Summary bullets
+ * - Captures Action Items with speaker + timestamp context (ZERO JSON/Markdown noise)
  */
 public final class MeetingAnalyzer {
+    private static final Pattern SPK_PAT = Pattern.compile("(?:ผู้พูด|Speaker)\\s+(\\d+)");
+    private static final Pattern PREFIX_PAT = Pattern.compile("^(\\[\\d+(?::\\d{2}){1,2}\\]\\s*(?:(?:ผู้พูด|Speaker)\\s+\\d+:\\s*)?)");
+
+    private static final Set<String> STOPWORDS = new HashSet<>(Arrays.asList(
+            "ครับ", "ค่ะ", "นะ", "นะคะ", "นะครับ", "นะฮะ", "ฮะ", "เออ", "อ่า", "อือ", "คือ", "ก็",
+            "แล้ว", "และ", "หรือ", "แต่", "ว่า", "ที่", "ใน", "ของ", "ได้", "มี", "เป็น", "จะ", "ไม่",
+            "ให้", "ไป", "มา", "อยู่", "นี้", "นั้น", "อัน", "คน", "ตัว", "มัน", "เขา", "เรา", "ผม", "คุณ", "พี่",
+            "กัน", "เลย", "ด้วย", "จาก", "กับ", "บน", "แบบ", "อย่าง", "อะไร", "ยังไง", "ทำไม", "ไหม", "หรอ", "เหรอ",
+            "สิ", "เนาะ", "เนี่ย", "อะ", "จ้ะ", "ใช่", "โอเค", "จริง", "ๆ", "มาก", "หน่อย", "อีก", "ขึ้น", "ลง",
+            "ออก", "เข้า", "ตอน", "วัน", "นี้แหละ", "ตรง", "ยัง", "แค่", "ถ้า", "เพราะ", "เมื่อ", "ซึ่ง", "โดย", "ผู้พูด",
+            "the", "and", "for", "that", "this", "with", "you", "are", "was", "have", "from", "not", "speaker"
+    ));
+
     private MeetingAnalyzer() {}
 
     public static VoiceModels.VoiceNote buildNote(String audioPath, int durationSec, String rawTranscript) {
-        String clean = cleanText(rawTranscript);
-        List<String> clauses = splitClauses(clean);
+        String clean = cleanPreservingLines(rawTranscript);
+        List<String> turns = splitTurns(clean);
 
-        String title = pickTitle(clauses);
+        int speakerCount = countSpeakers(clean);
+        List<String> keywords = extractKeywords(clean, 7);
         List<String> actions = new ArrayList<>();
-        List<String> bullets = new ArrayList<>();
+        List<String> candidateBullets = new ArrayList<>();
 
-        for (String c : clauses) {
-            String low = c.toLowerCase(Locale.US);
-            boolean isAction = c.contains("ต้อง") || c.contains("ฝาก") || c.contains("นัด") || c.contains("ส่ง")
-                    || c.contains("เช็ก") || c.contains("เตรียม") || c.contains("สรุป") || c.contains("ภายใน")
+        for (String turn : turns) {
+            String low = turn.toLowerCase(Locale.US);
+            boolean isAction = turn.contains("ต้อง") || turn.contains("ฝาก") || turn.contains("นัด")
+                    || turn.contains("ส่ง") || turn.contains("เช็ก") || turn.contains("เตรียม")
+                    || turn.contains("สรุป") || turn.contains("ภายใน") || turn.contains("ช่วย")
+                    || turn.contains("วางแผน") || turn.contains("ตรวจสอบ")
                     || low.contains("todo") || low.contains("action") || low.contains("follow up")
                     || low.contains("send") || low.contains("prepare") || low.contains("deadline") || low.contains("schedule");
             if (isAction && actions.size() < 6) {
-                actions.add(limitLen(c, 96));
-            } else if (bullets.size() < 6) {
-                bullets.add(limitLen(c, 96));
+                actions.add(limitLen(turn, 108));
+            } else {
+                candidateBullets.add(turn);
             }
         }
-        if (bullets.isEmpty() && !clean.isEmpty()) {
-            bullets.add(limitLen(clean, 110));
+
+        List<String> bullets = selectTopBullets(candidateBullets, keywords, 5);
+        if (bullets.isEmpty() && !turns.isEmpty()) {
+            bullets.add(limitLen(turns.get(0), 108));
         }
+
+        String title = pickTitle(turns, keywords);
 
         return new VoiceModels.VoiceNote(
                 "vn_" + System.currentTimeMillis(),
@@ -45,43 +77,156 @@ public final class MeetingAnalyzer {
                 clean,
                 bullets,
                 actions,
+                keywords,
+                speakerCount,
                 System.currentTimeMillis()
         );
     }
 
-    public static String cleanText(String raw) {
+    /** Cleans spaces inside lines while preserving multi-turn paragraph breaks (\n\n). */
+    public static String cleanPreservingLines(String raw) {
         if (raw == null) return "";
-        return raw.replaceAll("\\s+", " ").replace("<unk>", "").replace("<pad>", "").trim();
+        String cleaned = raw.replace("\r\n", "\n").replace("<unk>", "").replace("<pad>", "");
+        String[] lines = cleaned.split("\n+");
+        StringBuilder sb = new StringBuilder();
+        for (String ln : lines) {
+            String t = ln.replaceAll("[ \\t]+", " ").trim();
+            if (!t.isEmpty()) {
+                if (sb.length() > 0) sb.append("\n\n");
+                sb.append(t);
+            }
+        }
+        return sb.toString();
     }
 
-    private static List<String> splitClauses(String text) {
+    public static String cleanText(String raw) {
+        return cleanPreservingLines(raw);
+    }
+
+    private static List<String> splitTurns(String text) {
         List<String> out = new ArrayList<>();
         if (text.isEmpty()) return out;
-        // Split on sentence punctuation or Thai spaces when clauses are separated cleanly
-        String[] parts = text.split("[\\.!\\?\\n]+|(?<=\\s{2})");
-        for (String p : parts) {
-            String t = p.trim();
+        String[] blocks = text.split("\n+");
+        for (String b : blocks) {
+            String t = b.trim();
             if (t.length() >= 4) out.add(t);
         }
-        if (out.isEmpty()) {
-            // Fallback chunking every ~70 chars at word boundaries
+        if (out.size() == 1 && out.get(0).length() > 160) {
+            // Single flat block fallback: chunk cleanly every ~110 chars at word boundaries
+            String big = out.remove(0);
             int idx = 0;
-            while (idx < text.length()) {
-                int end = Math.min(text.length(), idx + 72);
-                if (end < text.length()) {
-                    int sp = text.lastIndexOf(' ', end);
-                    if (sp > idx + 25) end = sp;
+            while (idx < big.length()) {
+                int end = Math.min(big.length(), idx + 110);
+                if (end < big.length()) {
+                    int sp = big.lastIndexOf(' ', end);
+                    if (sp > idx + 35) end = sp;
                 }
-                String seg = text.substring(idx, end).trim();
-                if (!seg.isEmpty()) out.add(seg);
+                String seg = big.substring(idx, end).trim();
+                if (seg.length() >= 4) out.add(seg);
                 idx = end;
             }
         }
         return out;
     }
 
-    private static String pickTitle(List<String> clauses) {
-        if (!clauses.isEmpty()) return limitLen(clauses.get(0), 46);
+    public static int countSpeakers(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        Set<Integer> ids = new HashSet<>();
+        Matcher m = SPK_PAT.matcher(text);
+        while (m.find()) {
+            try {
+                ids.add(Integer.parseInt(m.group(1)));
+            } catch (NumberFormatException ignored) {}
+        }
+        return ids.size();
+    }
+
+    public static List<String> extractKeywords(String text, int maxCount) {
+        List<String> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) return out;
+
+        String body = text.replaceAll("\\[\\d+(?::\\d{2}){1,2}\\]", " ")
+                .replaceAll("(?:ผู้พูด|Speaker)\\s+\\d+:", " ");
+
+        Map<String, Double> score = new HashMap<>();
+        BreakIterator bi = BreakIterator.getWordInstance(new Locale("th", "TH"));
+        bi.setText(body);
+        int start = bi.first();
+        for (int end = bi.next(); end != BreakIterator.DONE; start = end, end = bi.next()) {
+            String w = body.substring(start, end).trim();
+            if (w.length() < 3) continue;
+            String low = w.toLowerCase(Locale.US);
+            if (STOPWORDS.contains(low)) continue;
+
+            boolean hasLetterOrDigit = false;
+            boolean isNum = true;
+            for (int i = 0; i < w.length(); i++) {
+                char ch = w.charAt(i);
+                if (Character.isLetterOrDigit(ch)) hasLetterOrDigit = true;
+                if (!Character.isDigit(ch) && ch != '.' && ch != ',' && ch != '%') isNum = false;
+            }
+            if (!hasLetterOrDigit || (isNum && w.length() < 2)) continue;
+
+            double weight = isNum ? 1.8 : (w.length() >= 6 ? 1.5 : 1.0);
+            score.put(w, score.getOrDefault(w, 0.0) + weight);
+        }
+
+        List<Map.Entry<String, Double>> ranked = new ArrayList<>(score.entrySet());
+        ranked.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+
+        for (Map.Entry<String, Double> e : ranked) {
+            if (e.getValue() < 1.8 && out.size() >= 3) break;
+            boolean dupSub = false;
+            for (String existing : out) {
+                if (existing.equalsIgnoreCase(e.getKey()) || existing.contains(e.getKey())) {
+                    dupSub = true;
+                    break;
+                }
+            }
+            if (!dupSub) {
+                out.add(e.getKey());
+                if (out.size() >= maxCount) break;
+            }
+        }
+        return out;
+    }
+
+    private static List<String> selectTopBullets(List<String> turns, List<String> keywords, int maxBullets) {
+        List<String> out = new ArrayList<>();
+        if (turns.isEmpty()) return out;
+        if (turns.size() <= maxBullets) {
+            for (String t : turns) out.add(limitLen(t, 108));
+            return out;
+        }
+        // Score each turn by keyword density & sample evenly across timeline
+        List<int[]> scored = new ArrayList<>();
+        for (int i = 0; i < turns.size(); i++) {
+            String t = turns.get(i);
+            int hits = 0;
+            for (String kw : keywords) {
+                if (t.contains(kw)) hits += 2;
+            }
+            if (t.length() >= 25) hits++;
+            scored.add(new int[]{ i, hits });
+        }
+        scored.sort((a, b) -> Integer.compare(b[1], a[1]));
+        List<Integer> chosenIdx = new ArrayList<>();
+        for (int i = 0; i < Math.min(maxBullets, scored.size()); i++) {
+            chosenIdx.add(scored.get(i)[0]);
+        }
+        Collections.sort(chosenIdx);
+        for (int idx : chosenIdx) {
+            out.add(limitLen(turns.get(idx), 108));
+        }
+        return out;
+    }
+
+    private static String pickTitle(List<String> turns, List<String> keywords) {
+        if (!turns.isEmpty()) {
+            String first = PREFIX_PAT.matcher(turns.get(0)).replaceFirst("").trim();
+            if (!first.isEmpty()) return limitLen(first, 46);
+        }
+        if (!keywords.isEmpty()) return limitLen(String.join(" · ", keywords), 46);
         String ts = new SimpleDateFormat("dd MMM HH:mm", Locale.US).format(new Date());
         return "Voice Memo · " + ts;
     }
@@ -89,6 +234,15 @@ public final class MeetingAnalyzer {
     public static String toMarkdown(VoiceModels.VoiceNote n) {
         StringBuilder sb = new StringBuilder();
         sb.append("# ").append(n.title).append("\n\n");
+        if (n.speakerCount > 0 || n.durationSec > 0) {
+            sb.append("- **Duration:** ").append(n.durationSec).append(" sec");
+            if (n.speakerCount > 0) sb.append(" · **Speakers:** ").append(n.speakerCount);
+            sb.append("\n\n");
+        }
+        if (!n.keywords.isEmpty()) {
+            sb.append("## Keywords\n");
+            sb.append(String.join(" · ", n.keywords)).append("\n\n");
+        }
         if (!n.summaryBullets.isEmpty()) {
             sb.append("## Key Summary\n");
             for (String b : n.summaryBullets) sb.append("- ").append(b).append('\n');

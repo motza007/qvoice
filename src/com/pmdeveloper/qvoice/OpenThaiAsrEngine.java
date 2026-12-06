@@ -24,15 +24,17 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtSession;
 
 /**
- * Singularity Turbo On-Device OpenThai2.1-ASR-Edge Engine (ONNX Runtime Mobile 1.32.0, 16KB aligned).
- * - Adaptive big.LITTLE CPU thread affinity
- * - Zero-transpose MelFrontend.FlatFeatures + direct native FloatBuffer transfers
- * - Constant-RAM streaming pause-chunk transcription with [MM:SS] / [HH:MM:SS] paragraph timestamps
+ * Singularity Intelligence On-Device ASR Engine (ONNX Runtime Mobile 1.32.0, 16KB aligned):
+ * - OpenThai2.1-ASR-Edge TDT (Zero-GC FloatBuffer + setCPUArenaAllocator(false))
+ * - Bundled Silero VAD v5 (2.2 MB) human-voice vs music/noise separation
+ * - 3D-Speaker CAM++ (28 MB) online speaker diarization (Speaker 1 / Speaker 2 / ...)
  */
 public final class OpenThaiAsrEngine {
     public static final String BASE_HF_URL = "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/resolve/main/onnx/";
+    public static final String SPEAKER_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx";
     public static final String FILE_ENCODER = "encoder.onnx";
     public static final String FILE_DECODER = "decoder_joint.onnx";
+    public static final String FILE_SPEAKER = "speaker_campplus.onnx";
 
     private static final int BLANK_ID = 2048;
     private static final int[] DURATIONS = { 0, 1, 2, 3, 4 };
@@ -48,6 +50,16 @@ public final class OpenThaiAsrEngine {
         void onProgress(int chunkIndex, int totalChunks, int pct, long elapsedMs);
     }
 
+    public static final class LiveResult {
+        public final int speakerId;
+        public final String text;
+
+        public LiveResult(int speakerId, String text) {
+            this.speakerId = speakerId;
+            this.text = text;
+        }
+    }
+
     private final Context ctx;
     private final File modelsDir;
     private MelFrontend frontend;
@@ -55,6 +67,8 @@ public final class OpenThaiAsrEngine {
     private OrtEnvironment env;
     private OrtSession encSession;
     private OrtSession decSession;
+    private SileroVadEngine vadEngine;
+    private SpeakerDiarizer speakerDiarizer;
 
     public OpenThaiAsrEngine(Context context) {
         this.ctx = context.getApplicationContext();
@@ -68,10 +82,19 @@ public final class OpenThaiAsrEngine {
         return enc.exists() && enc.length() > 50_000_000L && dec.exists() && dec.length() > 10_000_000L;
     }
 
+    public boolean isSpeakerModelReady() {
+        File spk = new File(modelsDir, FILE_SPEAKER);
+        return spk.exists() && spk.length() > 15_000_000L;
+    }
+
     public synchronized void downloadModels(DownloadProgress cb) throws Exception {
         if (!modelsDir.exists()) modelsDir.mkdirs();
-        downloadFile(BASE_HF_URL + FILE_ENCODER, new File(modelsDir, FILE_ENCODER), 0, 80, "encoder.onnx", cb);
-        downloadFile(BASE_HF_URL + FILE_DECODER, new File(modelsDir, FILE_DECODER), 80, 100, "decoder_joint.onnx", cb);
+        downloadFile(BASE_HF_URL + FILE_ENCODER, new File(modelsDir, FILE_ENCODER), 0, 65, "encoder.onnx", cb);
+        downloadFile(BASE_HF_URL + FILE_DECODER, new File(modelsDir, FILE_DECODER), 65, 82, "decoder_joint.onnx", cb);
+        downloadFile(SPEAKER_URL, new File(modelsDir, FILE_SPEAKER), 82, 100, "speaker_campplus.onnx", cb);
+        if (speakerDiarizer == null && env != null && frontend != null && isSpeakerModelReady()) {
+            speakerDiarizer = new SpeakerDiarizer(new File(modelsDir, FILE_SPEAKER), env, frontend);
+        }
     }
 
     private void downloadFile(String urlStr, File dst, int pctStart, int pctEnd, String label, DownloadProgress cb) throws Exception {
@@ -141,6 +164,16 @@ public final class OpenThaiAsrEngine {
             so1.setCPUArenaAllocator(false);
             decSession = env.createSession(new File(modelsDir, FILE_DECODER).getAbsolutePath(), so1);
         }
+        if (vadEngine == null) {
+            try {
+                vadEngine = new SileroVadEngine(ctx, env);
+            } catch (Throwable ignored) {}
+        }
+        if (speakerDiarizer == null && isSpeakerModelReady()) {
+            try {
+                speakerDiarizer = new SpeakerDiarizer(new File(modelsDir, FILE_SPEAKER), env, frontend);
+            } catch (Throwable ignored) {}
+        }
     }
 
     public static List<String> loadVocab(InputStream in) throws Exception {
@@ -176,14 +209,34 @@ public final class OpenThaiAsrEngine {
         return String.format(Locale.US, "[%02d:%02d]", m, s);
     }
 
-    /** Transcribes a short (<= 6s) live microphone speech segment synchronously (thread-safe). */
-    public synchronized String transcribeLiveSegment(float[] audio) throws Exception {
-        ensureLoaded();
-        if (audio == null || audio.length < 800) return "";
-        return transcribeChunk(audio);
+    public static String formatSpeakerLine(Context ctx, int startSec, int speakerId, String text) {
+        String ts = formatTimestamp(startSec);
+        if (speakerId <= 0) return ts + " " + text;
+        String spkLabel = AppLang.isThai(ctx) ? ("ผู้พูด " + speakerId) : ("Speaker " + speakerId);
+        return ts + " " + spkLabel + ": " + text;
     }
 
-    /** Streams a WAV file chunk-by-chunk from disk, prefixing pause paragraphs with timestamps. */
+    public SpeakerDiarizer.DiarizationSession createDiarizationSession() {
+        return new SpeakerDiarizer.DiarizationSession();
+    }
+
+    /** Transcribes a short (<= 6s) live microphone segment with neural VAD check & speaker ID. */
+    public synchronized LiveResult transcribeLiveSegment(float[] audio, SpeakerDiarizer.DiarizationSession ds) throws Exception {
+        ensureLoaded();
+        if (audio == null || audio.length < 800) return new LiveResult(0, "");
+        if (vadEngine != null) {
+            List<SileroVadEngine.SpeechSpan> spans = vadEngine.detectSpeechSpans(audio);
+            if (spans.isEmpty()) return new LiveResult(0, "");
+        }
+        int spkId = speakerDiarizer != null ? speakerDiarizer.identifySpeaker(ds, audio) : 0;
+        String txt = transcribeChunk(audio);
+        return new LiveResult(spkId, txt);
+    }
+
+    /**
+     * Streams a WAV file chunk-by-chunk from disk, separates human speech turns via Silero VAD,
+     * identifies speakers via CAM++ embeddings, and emits timestamped turns.
+     */
     public synchronized String transcribeWavStreaming(File wavFile, ProgressListener cb) throws Exception {
         ensureLoaded();
         VoiceRecorder.WavInfo info = VoiceRecorder.inspectWav(wavFile);
@@ -191,21 +244,57 @@ public final class OpenThaiAsrEngine {
 
         List<Long> cuts = VoiceRecorder.scanPauseSplitPoints(wavFile, info, MAX_CHUNK_SEC);
         int totalChunks = Math.max(1, cuts.size() - 1);
+        SpeakerDiarizer.DiarizationSession ds = new SpeakerDiarizer.DiarizationSession();
         StringBuilder out = new StringBuilder();
         long t0Ms = System.currentTimeMillis();
+
+        int openSpeaker = -1;
+        int openLineChars = 0;
 
         for (int i = 0; i < totalChunks; i++) {
             long startF = cuts.get(i);
             long endF = cuts.get(i + 1);
             float[] chunk = VoiceRecorder.readWavSliceAs16kMono(wavFile, info, startF, endF - startF);
-            String txt = chunk.length >= 800 ? transcribeChunk(chunk) : "";
-            if (!txt.isEmpty()) {
-                if (out.length() > 0) out.append("\n\n");
-                if (totalChunks > 1) {
-                    int startSec = (int) (startF / Math.max(1, info.sampleRate));
-                    out.append(formatTimestamp(startSec)).append(' ');
+            int chunkBaseSec = (int) (startF / Math.max(1, info.sampleRate));
+
+            if (chunk.length >= 800) {
+                List<SileroVadEngine.SpeechSpan> spans = vadEngine != null
+                        ? mergeShortSpans(vadEngine.detectSpeechSpans(chunk), 16000 * 3, 16000 * 11)
+                        : null;
+                if (spans == null || spans.isEmpty()) {
+                    // Fallback to direct transcription if energy exists (avoids dropping quiet speech)
+                    String txt = transcribeChunk(chunk);
+                    if (!txt.isEmpty()) {
+                        int spkId = speakerDiarizer != null ? speakerDiarizer.identifySpeaker(ds, chunk) : 0;
+                        if (out.length() > 0) out.append("\n\n");
+                        out.append(formatSpeakerLine(ctx, chunkBaseSec, spkId, txt));
+                        openSpeaker = spkId;
+                        openLineChars = txt.length();
+                    }
+                } else {
+                    for (SileroVadEngine.SpeechSpan sp : spans) {
+                        int len = sp.endSample - sp.startSample;
+                        if (len < 1600) continue;
+                        float[] turnAudio = new float[len];
+                        System.arraycopy(chunk, sp.startSample, turnAudio, 0, len);
+
+                        String txt = transcribeChunk(turnAudio);
+                        if (txt.isEmpty()) continue;
+
+                        int spkId = speakerDiarizer != null ? speakerDiarizer.identifySpeaker(ds, turnAudio) : 0;
+                        int absSec = chunkBaseSec + (sp.startSample / MelFrontend.SAMPLE_RATE);
+
+                        if (spkId > 0 && spkId == openSpeaker && openLineChars < 240 && out.length() > 0) {
+                            out.append(' ').append(txt);
+                            openLineChars += txt.length() + 1;
+                        } else {
+                            if (out.length() > 0) out.append("\n\n");
+                            out.append(formatSpeakerLine(ctx, absSec, spkId, txt));
+                            openSpeaker = spkId;
+                            openLineChars = txt.length();
+                        }
+                    }
                 }
-                out.append(txt);
             }
             if (cb != null) {
                 int pct = ((i + 1) * 100) / totalChunks;
@@ -213,6 +302,27 @@ public final class OpenThaiAsrEngine {
             }
         }
         return out.toString();
+    }
+
+    private static List<SileroVadEngine.SpeechSpan> mergeShortSpans(List<SileroVadEngine.SpeechSpan> src, int minSamples, int maxMerged) {
+        List<SileroVadEngine.SpeechSpan> out = new ArrayList<>();
+        if (src == null || src.isEmpty()) return out;
+        int curStart = src.get(0).startSample;
+        int curEnd = src.get(0).endSample;
+        for (int i = 1; i < src.size(); i++) {
+            SileroVadEngine.SpeechSpan nx = src.get(i);
+            int curLen = curEnd - curStart;
+            int gap = nx.startSample - curEnd;
+            if ((curLen < minSamples || gap < 11200) && (nx.endSample - curStart) <= maxMerged) {
+                curEnd = nx.endSample;
+            } else {
+                out.add(new SileroVadEngine.SpeechSpan(curStart, curEnd));
+                curStart = nx.startSample;
+                curEnd = nx.endSample;
+            }
+        }
+        out.add(new SileroVadEngine.SpeechSpan(curStart, curEnd));
+        return out;
     }
 
     /** Pause-splitting transcriber for in-memory float[] recordings of arbitrary length. */
@@ -388,9 +498,13 @@ public final class OpenThaiAsrEngine {
     }
 
     public synchronized void close() {
+        try { if (vadEngine != null) vadEngine.close(); } catch (Throwable ignored) {}
+        try { if (speakerDiarizer != null) speakerDiarizer.close(); } catch (Throwable ignored) {}
         try { if (encSession != null) encSession.close(); } catch (Throwable ignored) {}
         try { if (decSession != null) decSession.close(); } catch (Throwable ignored) {}
         try { if (env != null) env.close(); } catch (Throwable ignored) {}
+        vadEngine = null;
+        speakerDiarizer = null;
         encSession = null;
         decSession = null;
         env = null;

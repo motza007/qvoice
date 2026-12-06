@@ -36,6 +36,10 @@ public final class VoiceRepository {
                 JSONArray aia = o.optJSONArray("actionItems");
                 if (aia != null) for (int j = 0; j < aia.length(); j++) ai.add(aia.optString(j));
 
+                List<String> kw = new ArrayList<>();
+                JSONArray kwa = o.optJSONArray("keywords");
+                if (kwa != null) for (int j = 0; j < kwa.length(); j++) kw.add(kwa.optString(j));
+
                 out.add(new VoiceModels.VoiceNote(
                         o.optString("id"),
                         o.optString("title"),
@@ -44,6 +48,8 @@ public final class VoiceRepository {
                         o.optString("transcript", ""),
                         sb,
                         ai,
+                        kw,
+                        o.optInt("speakerCount", 0),
                         o.optLong("createdAt", 0L)
                 ));
             }
@@ -67,6 +73,10 @@ public final class VoiceRepository {
                 JSONArray aia = new JSONArray();
                 for (String s : n.actionItems) aia.put(s);
                 o.put("actionItems", aia);
+                JSONArray kwa = new JSONArray();
+                for (String s : n.keywords) kwa.put(s);
+                o.put("keywords", kwa);
+                o.put("speakerCount", n.speakerCount);
                 o.put("createdAt", n.createdAt);
                 arr.put(o);
             }

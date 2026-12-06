@@ -174,6 +174,70 @@ public final class MelFrontend {
         return new FlatFeatures(out, totalFrames);
     }
 
+    /**
+     * Returns [totalFrames * N_MELS] row-major [1, T, 80] log-Mel features with per-feature
+     * global-mean subtraction matching 3D-Speaker CAM++ ONNX preprocessing.
+     */
+    public FlatFeatures computeFbankGlobalMean(float[] rawAudio) {
+        if (rawAudio == null || rawAudio.length < HOP) {
+            return new FlatFeatures(new float[N_MELS], 1);
+        }
+        int n = rawAudio.length;
+        int nFrames = n / HOP + 1;
+        int p = N_FFT / 2;
+
+        float[] xp = new float[n + 2 * p];
+        xp[p] = rawAudio[0];
+        for (int i = 1; i < n; i++) {
+            xp[p + i] = rawAudio[i] - PREEMPH * rawAudio[i - 1];
+        }
+        for (int i = 0; i < p; i++) {
+            xp[i] = xp[p + Math.min(n - 1, p - i)];
+            xp[p + n + i] = xp[p + Math.max(0, n - 2 - i)];
+        }
+
+        int totalFrames = Math.min(nFrames, (xp.length - N_FFT) / HOP + 1);
+        if (totalFrames <= 0) totalFrames = 1;
+
+        float[] out = new float[totalFrames * N_MELS]; // [T, 80]
+        double[] colSum = new double[N_MELS];
+        float[] re = new float[N_FFT];
+        float[] im = new float[N_FFT];
+        float[] pow = new float[N_BINS];
+
+        for (int t = 0; t < totalFrames; t++) {
+            int off = t * HOP;
+            for (int i = 0; i < N_FFT; i++) {
+                int j = BIT_REV[i];
+                re[j] = xp[off + i] * paddedWin[i];
+                im[j] = 0f;
+            }
+            fft512PreReversed(re, im);
+            for (int k = 0; k < N_BINS; k++) {
+                pow[k] = re[k] * re[k] + im[k] * im[k];
+            }
+            int rowBase = t * N_MELS;
+            for (int m = 0; m < N_MELS; m++) {
+                float sum = 0f;
+                float[] row = fb[m];
+                int ks = fbStart[m];
+                int ke = fbEnd[m];
+                for (int k = ks; k <= ke; k++) sum += pow[k] * row[k];
+                float lv = (float) Math.log(sum + 1e-6f);
+                out[rowBase + m] = lv;
+                colSum[m] += lv;
+            }
+        }
+
+        float[] means = new float[N_MELS];
+        for (int m = 0; m < N_MELS; m++) means[m] = (float) (colSum[m] / totalFrames);
+        for (int t = 0; t < totalFrames; t++) {
+            int rowBase = t * N_MELS;
+            for (int m = 0; m < N_MELS; m++) out[rowBase + m] -= means[m];
+        }
+        return new FlatFeatures(out, totalFrames);
+    }
+
     /** Backwards-compatible [nMels][nFrames] accessor delegating to computeFlat. */
     public float[][] compute(float[] rawAudio) {
         FlatFeatures ff = computeFlat(rawAudio);

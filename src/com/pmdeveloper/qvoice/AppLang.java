@@ -29,9 +29,10 @@ public final class AppLang {
         m.put("Library", "คลังเทป");
 
         m.put("AI ENGINE STATUS", "สถานะโมเดล AI ถอดเสียง");
-        m.put("OpenThai2.1-ASR-Edge Ready (Offline 100%)", "OpenThai2.1-ASR-Edge พร้อมถอดเสียงออฟไลน์ 100%");
-        m.put("Download AI Model (134 MB · Wi-Fi)", "โหลดโมเดล AI (134 MB · ฟรี)");
-        m.put("Downloading OpenThai2.1... %d%%", "กำลังดาวน์โหลด OpenThai2.1... %d%%");
+        m.put("OpenThai2.1-ASR-Edge Ready (Offline 100%)", "OpenThai2.1 + Silero VAD พร้อมใช้งาน 100%");
+        m.put("Download AI Model (134 MB · Wi-Fi)", "โหลดโมเดล AI (162 MB · ฟรี)");
+        m.put("Downloading OpenThai2.1... %d%%", "กำลังดาวน์โหลดโมเดล AI... %d%%");
+        m.put("Upgrade Speakers (+28 MB)", "อัปเกรดแยกผู้พูด (+28 MB)");
         m.put("Tap Record or Import Audio to transcribe confidential meetings locally.", "กดอัดเสียง หรือนำเข้า MP3/M4A/WAV — ถอดเสียงไทยในเครื่อง 100%");
         m.put("Import Audio", "นำเข้าไฟล์เสียง");
         m.put("Recording... %02d:%02d", "กำลังอัดเสียง... %02d:%02d");
@@ -44,11 +45,18 @@ public final class AppLang {
         m.put("No recordings yet — tap + Record or Import Audio", "ยังไม่มีบันทึกเสียง — แตะ + อัดเสียง หรือ นำเข้าไฟล์เสียง");
         m.put("Search transcripts or action items...", "ค้นหาคำถอดเสียงหรือรายการต้องทำ...");
         m.put("%d sec · %d action items", "%d วินาที · งานต้องทำ %d ข้อ");
+        m.put("%d speakers · %d sec · %d actions", "ผู้พูด %d คน · %d วินาที · %d งานต้องทำ");
 
         m.put("Meeting Transcript", "บทถอดเสียงการประชุม");
+        m.put("KEYWORDS", "คำสำคัญ (KEYWORDS)");
         m.put("KEY SUMMARY", "สรุปประเด็นสำคัญ");
         m.put("ACTION ITEMS", "สิ่งที่ต้องดำเนินการต่อ");
         m.put("FULL TRANSCRIPT", "ข้อความถอดเสียงทั้งหมด");
+        m.put("Rename Speakers", "ตั้งชื่อผู้พูด");
+        m.put("Speaker %d", "ผู้พูด %d");
+        m.put("Custom name...", "ใส่ชื่อจริง...");
+        m.put("Save Names", "บันทึกชื่อผู้พูด");
+        m.put("Speakers updated!", "อัปเดตชื่อผู้พูดเรียบร้อยแล้ว!");
         m.put("Copy Text", "คัดลอกข้อความ");
         m.put("Share Minutes (LINE)", "แชร์ภาพสรุป (LINE)");
         m.put("Export .md", "ส่งออก Markdown");

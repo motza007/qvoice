@@ -35,6 +35,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -544,7 +545,9 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         card.addView(ttl);
 
         TextView meta = new TextView(this);
-        meta.setText(tf("%d sec · %d action items", n.durationSec, n.actionItems.size()));
+        meta.setText(n.speakerCount > 0
+                ? tf("%d speakers · %d sec · %d actions", n.speakerCount, n.durationSec, n.actionItems.size())
+                : tf("%d sec · %d action items", n.durationSec, n.actionItems.size()));
         meta.setTextSize(12f);
         meta.setTextColor(VoiceTheme.cyan(lightTheme));
         card.addView(meta);
@@ -582,6 +585,54 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         ScrollView sv = new ScrollView(this);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
+
+        if (!n.keywords.isEmpty()) {
+            TextView kh = new TextView(this);
+            kh.setText(t("KEYWORDS"));
+            kh.setTextSize(11f);
+            kh.setTypeface(Typeface.DEFAULT_BOLD);
+            kh.setTextColor(VoiceTheme.ACCENT_MINT);
+            content.addView(kh);
+            content.addView(spaceV(6));
+
+            android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout chips = new LinearLayout(this);
+            chips.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < n.keywords.size(); i++) {
+                TextView chip = new TextView(this);
+                chip.setText(n.keywords.get(i));
+                chip.setTextSize(11.5f);
+                chip.setTypeface(Typeface.DEFAULT_BOLD);
+                chip.setTextColor(VoiceTheme.textPrimary(lightTheme));
+                chip.setBackground(VoiceTheme.modalInput(this, 12, lightTheme));
+                chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+                chips.addView(chip);
+                if (i + 1 < n.keywords.size()) chips.addView(spaceH(6));
+            }
+            hsv.addView(chips);
+            content.addView(hsv);
+            content.addView(spaceV(10));
+        }
+
+        if (!n.summaryBullets.isEmpty()) {
+            TextView sh = new TextView(this);
+            sh.setText(t("KEY SUMMARY"));
+            sh.setTextSize(11f);
+            sh.setTypeface(Typeface.DEFAULT_BOLD);
+            sh.setTextColor(VoiceTheme.ACCENT_MINT);
+            content.addView(sh);
+            content.addView(spaceV(4));
+            for (String b : n.summaryBullets) {
+                TextView row = new TextView(this);
+                row.setText("• " + b);
+                row.setTextSize(12.5f);
+                row.setTextColor(VoiceTheme.textMuted(lightTheme));
+                content.addView(row);
+                content.addView(spaceV(2));
+            }
+            content.addView(spaceV(8));
+        }
 
         if (!n.actionItems.isEmpty()) {
             TextView ah = new TextView(this);
@@ -636,6 +687,13 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         row2.addView(actionButton(R.drawable.ic_book, t("Export .md"), false, v -> shareMarkdown(n)),
                 new LinearLayout.LayoutParams(0, dp(46), 1f));
         outer.addView(row2);
+        if (n.speakerCount > 0) {
+            outer.addView(spaceV(8));
+            outer.addView(actionButton(R.drawable.ic_mic, t("Rename Speakers"), false, v -> {
+                dlg.dismiss();
+                showRenameSpeakersDialog(n);
+            }));
+        }
         outer.addView(spaceV(8));
         outer.addView(actionButton(R.drawable.ic_close, t("Delete"), false, v -> {
             VoiceRepository.delete(this, n.id);
@@ -646,7 +704,76 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         dlg.setContentView(outer);
         styleModalWindow(dlg, 395);
         int maxH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.85f);
-        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxH - dp(195), dp(340))));
+        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxH - dp(235), dp(320))));
+        dlg.show();
+    }
+
+    private void showRenameSpeakersDialog(VoiceModels.VoiceNote n) {
+        Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(VoiceTheme.modalSurface(this, 24, lightTheme));
+        box.setElevation(dp(18));
+        box.setPadding(dp(18), dp(18), dp(18), dp(18));
+
+        TextView ttl = new TextView(this);
+        ttl.setText(t("Rename Speakers"));
+        ttl.setTextSize(16.5f);
+        ttl.setTypeface(Typeface.DEFAULT_BOLD);
+        ttl.setTextColor(VoiceTheme.textPrimary(lightTheme));
+        box.addView(ttl);
+        box.addView(spaceV(10));
+
+        int count = Math.min(6, Math.max(1, n.speakerCount));
+        EditText[] inputs = new EditText[count];
+        for (int i = 1; i <= count; i++) {
+            EditText et = new EditText(this);
+            et.setHint(tf("Speaker %d", i) + " (" + t("Custom name...") + ")");
+            et.setSingleLine(true);
+            et.setBackground(VoiceTheme.modalInput(this, 12, lightTheme));
+            et.setPadding(dp(12), dp(8), dp(12), dp(8));
+            et.setTextSize(13.5f);
+            et.setTextColor(VoiceTheme.textPrimary(lightTheme));
+            et.setHintTextColor(VoiceTheme.textMuted(lightTheme));
+            inputs[i - 1] = et;
+            box.addView(et);
+            box.addView(spaceV(8));
+        }
+
+        box.addView(actionButton(R.drawable.ic_save, t("Save Names"), true, v -> {
+            String updatedTxt = n.transcript;
+            List<String> updatedSum = new ArrayList<>(n.summaryBullets);
+            List<String> updatedAct = new ArrayList<>(n.actionItems);
+            for (int i = 1; i <= count; i++) {
+                String custom = inputs[i - 1].getText().toString().trim();
+                if (custom.isEmpty()) continue;
+                String pat = "(?:ผู้พูด|Speaker)\\s+" + i + ":";
+                String rep = custom + ":";
+                updatedTxt = updatedTxt.replaceAll(pat, java.util.regex.Matcher.quoteReplacement(rep));
+                for (int j = 0; j < updatedSum.size(); j++) {
+                    updatedSum.set(j, updatedSum.get(j).replaceAll(pat, java.util.regex.Matcher.quoteReplacement(rep)));
+                }
+                for (int j = 0; j < updatedAct.size(); j++) {
+                    updatedAct.set(j, updatedAct.get(j).replaceAll(pat, java.util.regex.Matcher.quoteReplacement(rep)));
+                }
+            }
+            VoiceModels.VoiceNote saved = new VoiceModels.VoiceNote(
+                    n.id, n.title, n.audioPath, n.durationSec, updatedTxt, updatedSum, updatedAct,
+                    n.keywords, n.speakerCount, n.createdAt);
+            VoiceRepository.upsert(this, saved);
+            dlg.dismiss();
+            rebuildUi();
+            Toast.makeText(this, t("Speakers updated!"), Toast.LENGTH_SHORT).show();
+            showNoteModal(saved);
+        }));
+        box.addView(spaceV(8));
+        box.addView(actionButton(R.drawable.ic_close, t("Cancel"), false, v -> {
+            dlg.dismiss();
+            showNoteModal(n);
+        }));
+        dlg.setContentView(box);
+        styleModalWindow(dlg, 370);
         dlg.show();
     }
 
@@ -684,9 +811,13 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 }));
         sheet.addView(spaceV(8));
 
-        sheet.addView(actionButton(R.drawable.ic_download,
-                asrEngine.isModelReady() ? t("OpenThai2.1-ASR-Edge Ready (Offline 100%)") : t("Install / Refresh AI Model (134 MB)"),
-                !asrEngine.isModelReady(), v -> { dlg.dismiss(); startModelDownload(); }));
+        boolean asrOk = asrEngine.isModelReady();
+        boolean spkOk = asrEngine.isSpeakerModelReady();
+        String modelBtnLabel = !asrOk
+                ? t("Install / Refresh AI Model (134 MB)")
+                : (!spkOk ? t("Upgrade Speakers (+28 MB)") : t("OpenThai2.1-ASR-Edge Ready (Offline 100%)"));
+        sheet.addView(actionButton(R.drawable.ic_download, modelBtnLabel,
+                !asrOk || !spkOk, v -> { dlg.dismiss(); startModelDownload(); }));
         sheet.addView(spaceV(8));
 
         boolean isPro = ProEntitlementManager.isPro(this);
@@ -902,16 +1033,17 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         }
         recElapsedSec = 0;
         synchronized (liveTranscriptBuf) { liveTranscriptBuf.setLength(0); }
+        final SpeakerDiarizer.DiarizationSession liveSpkSession = asrEngine.createDiarizationSession();
         VoiceRecorder.SegmentListener segListener = asrEngine.isModelReady()
                 ? (pcm16k, startSec) -> liveAsrExec.execute(() -> {
                     try {
-                        String segTxt = asrEngine.transcribeLiveSegment(pcm16k);
-                        if (segTxt != null && !segTxt.isEmpty()) {
+                        OpenThaiAsrEngine.LiveResult res = asrEngine.transcribeLiveSegment(pcm16k, liveSpkSession);
+                        if (res.text != null && !res.text.isEmpty()) {
+                            String line = OpenThaiAsrEngine.formatSpeakerLine(this, startSec, res.speakerId, res.text);
                             String snapshot;
                             synchronized (liveTranscriptBuf) {
                                 if (liveTranscriptBuf.length() > 0) liveTranscriptBuf.append("\n\n");
-                                liveTranscriptBuf.append(OpenThaiAsrEngine.formatTimestamp(startSec))
-                                        .append(' ').append(segTxt);
+                                liveTranscriptBuf.append(line);
                                 snapshot = liveTranscriptBuf.toString();
                             }
                             runOnUiThread(() -> {
