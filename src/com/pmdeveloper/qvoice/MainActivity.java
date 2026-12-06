@@ -11,9 +11,12 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -28,6 +31,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -109,6 +113,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
     @Override
     protected void onDestroy() {
         if (recorder != null && recorder.isRecording()) recorder.stop();
+        RecordingKeepAliveService.stop(this);
         if (proManager != null) proManager.destroy();
         if (asrEngine != null) asrEngine.close();
         executor.shutdownNow();
@@ -580,7 +585,97 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(VoiceTheme.textPrimary(lightTheme));
         outer.addView(title);
-        outer.addView(spaceV(10));
+        outer.addView(spaceV(8));
+
+        final MediaPlayer[] mpRef = new MediaPlayer[1];
+        final Handler uiTick = new Handler(Looper.getMainLooper());
+        final Runnable[] tickRef = new Runnable[1];
+        File audioFile = (n.audioPath != null && !n.audioPath.isEmpty()) ? new File(n.audioPath) : null;
+        if (audioFile != null && audioFile.exists() && audioFile.length() > 44) {
+            LinearLayout playerBar = new LinearLayout(this);
+            playerBar.setOrientation(LinearLayout.HORIZONTAL);
+            playerBar.setGravity(Gravity.CENTER_VERTICAL);
+            playerBar.setBackground(VoiceTheme.modalInput(this, 14, lightTheme));
+            playerBar.setPadding(dp(10), dp(6), dp(12), dp(6));
+
+            FrameLayout playBtn = new FrameLayout(this);
+            playBtn.setBackground(VoiceTheme.luminousPill(this, 18));
+            ImageView playIcon = VoiceTheme.vectorIcon(this, R.drawable.ic_play, 18, Color.WHITE);
+            playBtn.addView(playIcon, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+            playerBar.addView(playBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+            playerBar.addView(spaceH(8));
+
+            SeekBar seek = new SeekBar(this);
+            playerBar.addView(seek, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            playerBar.addView(spaceH(6));
+
+            TextView timeTv = new TextView(this);
+            timeTv.setText("00:00 / " + fmtMmSs(n.durationSec));
+            timeTv.setTextSize(11f);
+            timeTv.setTextColor(VoiceTheme.textMuted(lightTheme));
+            playerBar.addView(timeTv);
+
+            try {
+                MediaPlayer mp = new MediaPlayer();
+                mp.setDataSource(audioFile.getAbsolutePath());
+                mp.prepare();
+                mpRef[0] = mp;
+                int totalMs = Math.max(1000, mp.getDuration());
+                seek.setMax(totalMs);
+                timeTv.setText("00:00 / " + fmtMmSs(totalMs / 1000));
+
+                tickRef[0] = new Runnable() {
+                    @Override public void run() {
+                        MediaPlayer p = mpRef[0];
+                        if (p == null) return;
+                        try {
+                            int posMs = p.getCurrentPosition();
+                            seek.setProgress(posMs);
+                            timeTv.setText(fmtMmSs(posMs / 1000) + " / " + fmtMmSs(totalMs / 1000));
+                            if (p.isPlaying()) uiTick.postDelayed(this, 250);
+                        } catch (Throwable ignored) {}
+                    }
+                };
+                mp.setOnCompletionListener(p -> {
+                    playIcon.setImageResource(R.drawable.ic_play);
+                    seek.setProgress(0);
+                    timeTv.setText("00:00 / " + fmtMmSs(totalMs / 1000));
+                });
+                seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
+                        if (fromUser && mpRef[0] != null) {
+                            try { mpRef[0].seekTo(prog); timeTv.setText(fmtMmSs(prog / 1000) + " / " + fmtMmSs(totalMs / 1000)); } catch (Throwable ignored) {}
+                        }
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar sb) {}
+                    @Override public void onStopTrackingTouch(SeekBar sb) {}
+                });
+                playBtn.setOnClickListener(v -> {
+                    MediaPlayer p = mpRef[0];
+                    if (p == null) return;
+                    if (p.isPlaying()) {
+                        p.pause();
+                        playIcon.setImageResource(R.drawable.ic_play);
+                    } else {
+                        p.start();
+                        playIcon.setImageResource(R.drawable.ic_pause);
+                        uiTick.post(tickRef[0]);
+                    }
+                });
+            } catch (Throwable ignored) {}
+
+            outer.addView(playerBar);
+            outer.addView(spaceV(8));
+        }
+
+        dlg.setOnDismissListener(d -> {
+            if (tickRef[0] != null) uiTick.removeCallbacks(tickRef[0]);
+            if (mpRef[0] != null) {
+                try { if (mpRef[0].isPlaying()) mpRef[0].stop(); } catch (Throwable ignored) {}
+                try { mpRef[0].release(); } catch (Throwable ignored) {}
+                mpRef[0] = null;
+            }
+        });
 
         ScrollView sv = new ScrollView(this);
         LinearLayout content = new LinearLayout(this);
@@ -687,13 +782,23 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         row2.addView(actionButton(R.drawable.ic_book, t("Export .md"), false, v -> shareMarkdown(n)),
                 new LinearLayout.LayoutParams(0, dp(46), 1f));
         outer.addView(row2);
+        outer.addView(spaceV(8));
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
         if (n.speakerCount > 0) {
-            outer.addView(spaceV(8));
-            outer.addView(actionButton(R.drawable.ic_mic, t("Rename Speakers"), false, v -> {
+            row3.addView(actionButton(R.drawable.ic_mic, t("Rename Speakers"), false, v -> {
                 dlg.dismiss();
                 showRenameSpeakersDialog(n);
-            }));
+            }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+            row3.addView(spaceH(8));
         }
+        row3.addView(actionButton(R.drawable.ic_edit, t("Edit Text"), false, v -> {
+            dlg.dismiss();
+            showEditNoteDialog(n);
+        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        outer.addView(row3);
+
         outer.addView(spaceV(8));
         outer.addView(actionButton(R.drawable.ic_close, t("Delete"), false, v -> {
             VoiceRepository.delete(this, n.id);
@@ -704,7 +809,86 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         dlg.setContentView(outer);
         styleModalWindow(dlg, 395);
         int maxH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.85f);
-        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxH - dp(235), dp(320))));
+        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxH - dp(265), dp(300))));
+        dlg.show();
+    }
+
+    private static String fmtMmSs(int totalSec) {
+        if (totalSec < 0) totalSec = 0;
+        return String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60);
+    }
+
+    private void showEditNoteDialog(VoiceModels.VoiceNote n) {
+        Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(VoiceTheme.modalSurface(this, 24, lightTheme));
+        box.setElevation(dp(18));
+        box.setPadding(dp(18), dp(18), dp(18), dp(18));
+
+        TextView ttl = new TextView(this);
+        ttl.setText(t("Edit Title & Transcript"));
+        ttl.setTextSize(16.5f);
+        ttl.setTypeface(Typeface.DEFAULT_BOLD);
+        ttl.setTextColor(VoiceTheme.textPrimary(lightTheme));
+        box.addView(ttl);
+        box.addView(spaceV(10));
+
+        TextView tLbl = new TextView(this);
+        tLbl.setText(t("Title"));
+        tLbl.setTextSize(11f);
+        tLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        tLbl.setTextColor(VoiceTheme.cyan(lightTheme));
+        box.addView(tLbl);
+        box.addView(spaceV(4));
+
+        EditText titleEt = new EditText(this);
+        titleEt.setText(n.title);
+        titleEt.setSingleLine(true);
+        titleEt.setBackground(VoiceTheme.modalInput(this, 12, lightTheme));
+        titleEt.setPadding(dp(12), dp(8), dp(12), dp(8));
+        titleEt.setTextSize(14f);
+        titleEt.setTextColor(VoiceTheme.textPrimary(lightTheme));
+        box.addView(titleEt);
+        box.addView(spaceV(10));
+
+        TextView bodyLbl = new TextView(this);
+        bodyLbl.setText(t("FULL TRANSCRIPT"));
+        bodyLbl.setTextSize(11f);
+        bodyLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        bodyLbl.setTextColor(VoiceTheme.primary(lightTheme));
+        box.addView(bodyLbl);
+        box.addView(spaceV(4));
+
+        EditText bodyEt = new EditText(this);
+        bodyEt.setText(n.transcript);
+        bodyEt.setGravity(Gravity.TOP | Gravity.START);
+        bodyEt.setMinLines(6);
+        bodyEt.setMaxLines(12);
+        bodyEt.setBackground(VoiceTheme.modalInput(this, 12, lightTheme));
+        bodyEt.setPadding(dp(12), dp(10), dp(12), dp(10));
+        bodyEt.setTextSize(13.5f);
+        bodyEt.setTextColor(VoiceTheme.textPrimary(lightTheme));
+        box.addView(bodyEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        box.addView(spaceV(12));
+
+        box.addView(actionButton(R.drawable.ic_save, t("Save Changes"), true, v -> {
+            VoiceModels.VoiceNote saved = MeetingAnalyzer.rebuildEditedNote(
+                    n, titleEt.getText().toString(), bodyEt.getText().toString());
+            VoiceRepository.upsert(this, saved);
+            dlg.dismiss();
+            rebuildUi();
+            Toast.makeText(this, t("Saved!"), Toast.LENGTH_SHORT).show();
+            showNoteModal(saved);
+        }));
+        box.addView(spaceV(8));
+        box.addView(actionButton(R.drawable.ic_close, t("Cancel"), false, v -> {
+            dlg.dismiss();
+            showNoteModal(n);
+        }));
+        dlg.setContentView(box);
+        styleModalWindow(dlg, 390);
         dlg.show();
     }
 
@@ -972,6 +1156,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
     private void toggleRecording() {
         if (recorder.isRecording()) {
             File wav = recorder.stop();
+            RecordingKeepAliveService.stop(this);
             int dur = Math.max(1, recElapsedSec);
             recElapsedSec = 0;
             if (waveformView != null) waveformView.resetIdle();
@@ -1065,6 +1250,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             if (fabLabelTv != null) fabLabelTv.setText(txt);
             if (heroSubTv != null) heroSubTv.setText(tf("Recording... %02d:%02d", sec / 60, sec % 60));
         }), segListener);
+        RecordingKeepAliveService.start(this);
         rebuildUi();
     }
 

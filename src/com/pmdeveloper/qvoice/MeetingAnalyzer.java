@@ -31,8 +31,12 @@ public final class MeetingAnalyzer {
             "แล้ว", "และ", "หรือ", "แต่", "ว่า", "ที่", "ใน", "ของ", "ได้", "มี", "เป็น", "จะ", "ไม่",
             "ให้", "ไป", "มา", "อยู่", "นี้", "นั้น", "อัน", "คน", "ตัว", "มัน", "เขา", "เรา", "ผม", "คุณ", "พี่",
             "กัน", "เลย", "ด้วย", "จาก", "กับ", "บน", "แบบ", "อย่าง", "อะไร", "ยังไง", "ทำไม", "ไหม", "หรอ", "เหรอ",
-            "สิ", "เนาะ", "เนี่ย", "อะ", "จ้ะ", "ใช่", "โอเค", "จริง", "ๆ", "มาก", "หน่อย", "อีก", "ขึ้น", "ลง",
+            "สิ", "เนาะ", "เนี่ย", "เนี่", "อะ", "จ้ะ", "ใช่", "โอเค", "จริง", "ๆ", "มาก", "หน่อย", "อีก", "ขึ้น", "ลง",
             "ออก", "เข้า", "ตอน", "วัน", "นี้แหละ", "ตรง", "ยัง", "แค่", "ถ้า", "เพราะ", "เมื่อ", "ซึ่ง", "โดย", "ผู้พูด",
+            "บอก", "ไม่รู้", "ต้อง", "กลับ", "พูด", "รู้", "คิด", "เห็น", "เอา", "ทำ", "ใช้", "ดู", "ฟัง", "ถาม", "ตอบ",
+            "เรื่อง", "แบบนี้", "ตรงนี้", "อันนี้", "ตอนนั้น", "วันนี้", "ก็เลย", "แล้วก็", "จริงๆ", "เหมือน", "ประมาณ",
+            "รู้สึก", "อาจจะ", "ไม่ได้", "ไม่มี", "ไม่ใช่", "ได้ไหม", "เท่าไหร่", "ครับผม", "โอ้โห", "เฮ้ย", "เอ่อ", "อ๋อ",
+            "อืม", "จริงจริง", "คนอื่น", "บางคน",
             "the", "and", "for", "that", "this", "with", "you", "are", "was", "have", "from", "not", "speaker"
     ));
 
@@ -80,6 +84,24 @@ public final class MeetingAnalyzer {
                 keywords,
                 speakerCount,
                 System.currentTimeMillis()
+        );
+    }
+
+    /** Recomputes keywords, summary, actions, and speaker count after manual title/transcript edits. */
+    public static VoiceModels.VoiceNote rebuildEditedNote(VoiceModels.VoiceNote orig, String newTitle, String newTranscript) {
+        VoiceModels.VoiceNote rebuilt = buildNote(orig.audioPath, orig.durationSec, newTranscript);
+        String title = (newTitle != null && !newTitle.trim().isEmpty()) ? newTitle.trim() : rebuilt.title;
+        return new VoiceModels.VoiceNote(
+                orig.id,
+                title,
+                orig.audioPath,
+                orig.durationSec,
+                rebuilt.transcript,
+                rebuilt.summaryBullets,
+                rebuilt.actionItems,
+                rebuilt.keywords,
+                rebuilt.speakerCount,
+                orig.createdAt
         );
     }
 
@@ -159,13 +181,21 @@ public final class MeetingAnalyzer {
             if (STOPWORDS.contains(low)) continue;
 
             boolean hasLetterOrDigit = false;
+            boolean hasThai = false;
             boolean isNum = true;
             for (int i = 0; i < w.length(); i++) {
                 char ch = w.charAt(i);
                 if (Character.isLetterOrDigit(ch)) hasLetterOrDigit = true;
+                if (ch >= '\u0E00' && ch <= '\u0E7F') hasThai = true;
                 if (!Character.isDigit(ch) && ch != '.' && ch != ',' && ch != '%') isNum = false;
             }
             if (!hasLetterOrDigit || (isNum && w.length() < 2)) continue;
+            if (hasThai && w.length() < 4) continue;
+            char lastChar = w.charAt(w.length() - 1);
+            if (hasThai && w.length() < 5 && (lastChar == '\u0E31' || lastChar == '\u0E34' || lastChar == '\u0E35'
+                    || lastChar == '\u0E36' || lastChar == '\u0E37' || (lastChar >= '\u0E47' && lastChar <= '\u0E4C'))) {
+                continue; // skip trailing broken tone/diacritic fragment
+            }
 
             double weight = isNum ? 1.8 : (w.length() >= 6 ? 1.5 : 1.0);
             score.put(w, score.getOrDefault(w, 0.0) + weight);

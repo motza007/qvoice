@@ -57,6 +57,12 @@ public final class AppLang {
         m.put("Custom name...", "ใส่ชื่อจริง...");
         m.put("Save Names", "บันทึกชื่อผู้พูด");
         m.put("Speakers updated!", "อัปเดตชื่อผู้พูดเรียบร้อยแล้ว!");
+        m.put("Edit Text", "แก้ไขข้อความ");
+        m.put("Edit Title & Transcript", "แก้ไขหัวข้อและข้อความ");
+        m.put("Title", "หัวข้อบันทึกเสียง");
+        m.put("Save Changes", "บันทึกการแก้ไข");
+        m.put("Saved!", "บันทึกเรียบร้อยแล้ว!");
+        m.put("Play Audio", "เล่นเสียง");
         m.put("Copy Text", "คัดลอกข้อความ");
         m.put("Share Minutes (LINE)", "แชร์ภาพสรุป (LINE)");
         m.put("Export .md", "ส่งออก Markdown");
