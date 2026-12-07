@@ -105,6 +105,9 @@ public final class AppLang {
         m.put("Checking Play Store...", "กำลังตรวจสอบ Play Store...");
         m.put("Play Store unavailable offline — check connection to buy or restore", "ไม่สามารถเชื่อมต่อ Play Store ได้ — กรุณาเช็กอินเทอร์เน็ตเพื่อซื้อหรือกู้คืนสิทธิ์");
         m.put("QVoice Pro unlocked!", "ปลดล็อก QVoice Pro เรียบร้อยแล้ว!");
+        m.put("Watch Ad for +2 Free Credits", "ดูโฆษณาสั้น รับเพิ่ม +2 ครั้งฟรี");
+        m.put("Earned +2 free credits!", "รับสิทธิ์เพิ่มฟรี +2 ครั้งแล้ว!");
+        m.put("Ad loading... please try again in a moment", "กำลังโหลดโฆษณา กรุณาลองอีกครั้งสักครู่");
         m.put("Pro license restored!", "กู้คืนสิทธิ์ Pro เรียบร้อยแล้ว!");
         m.put("No previous purchase found for this Google account", "ไม่พบประวัติการสั่งซื้อในบัญชี Google นี้");
         m.put("Import failed: %s", "นำเข้าไฟล์เสียงไม่สำเร็จ: %s");

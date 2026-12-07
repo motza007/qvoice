@@ -24,8 +24,8 @@ import java.util.List;
  */
 public class ProEntitlementManager {
     public static final String PRODUCT_ID = "qvoice_pro_lifetime";
-    public static final String FALLBACK_PRICE_TH = "฿199";
-    public static final String FALLBACK_PRICE_EN = "$5.99";
+    public static final String FALLBACK_PRICE_TH = "฿79";
+    public static final String FALLBACK_PRICE_EN = "$2.49";
 
     private static final String PREFS = "qvoice_pro_prefs";
     private static final String KEY_IS_PRO = "is_pro";

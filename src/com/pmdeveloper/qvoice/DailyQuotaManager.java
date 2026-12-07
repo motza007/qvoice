@@ -15,6 +15,7 @@ public final class DailyQuotaManager {
     private static final String PREFS = "qvoice_quota_prefs";
     private static final String KEY_DATE = "quota_date";
     private static final String KEY_USED = "quota_used";
+    private static final String KEY_BONUS = "quota_bonus";
 
     private DailyQuotaManager() {}
 
@@ -29,9 +30,25 @@ public final class DailyQuotaManager {
         return Math.max(0, sp.getInt(KEY_USED, 0));
     }
 
+    public static int getBonusToday(Context ctx) {
+        if (ctx == null) return 0;
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (!todayKey().equals(sp.getString(KEY_DATE, ""))) return 0;
+        return Math.max(0, sp.getInt(KEY_BONUS, 0));
+    }
+
+    public static void grantBonus(Context ctx, int bonus) {
+        if (ctx == null || bonus <= 0) return;
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String today = todayKey();
+        int curUsed = today.equals(sp.getString(KEY_DATE, "")) ? Math.max(0, sp.getInt(KEY_USED, 0)) : 0;
+        int curBonus = today.equals(sp.getString(KEY_DATE, "")) ? Math.max(0, sp.getInt(KEY_BONUS, 0)) : 0;
+        sp.edit().putString(KEY_DATE, today).putInt(KEY_USED, curUsed).putInt(KEY_BONUS, curBonus + bonus).apply();
+    }
+
     public static int getRemaining(Context ctx, boolean isPro) {
         if (isPro) return Integer.MAX_VALUE;
-        return Math.max(0, FREE_DAILY_LIMIT - getUsedToday(ctx));
+        return Math.max(0, FREE_DAILY_LIMIT + getBonusToday(ctx) - getUsedToday(ctx));
     }
 
     public static boolean canTranscribe(Context ctx, boolean isPro) {
